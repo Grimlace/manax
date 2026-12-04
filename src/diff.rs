@@ -5,7 +5,7 @@ use crate::sys::{capture, human_size, nix};
 use crate::ui::{self, dim};
 use comfy_table::{Attribute, Cell, CellAlignment, Color};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Every store path a profile/system needs: its size and what it references.
 struct Closure {
@@ -68,6 +68,9 @@ impl Closure {
 
 /// name -> (store path basename, version), from a build's state.json
 fn apps_of(state: &Path) -> BTreeMap<String, (Option<String>, String)> {
+    // builds made before the rename keep it under .../pkg/state.json
+    let old = PathBuf::from(state.to_string_lossy().replace("/manax/", "/pkg/"));
+    let state = if state.exists() { state } else { old.as_path() };
     let Ok(text) = std::fs::read_to_string(state) else {
         return BTreeMap::new();
     };
