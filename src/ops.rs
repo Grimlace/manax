@@ -247,7 +247,33 @@ fn build_apps(ctx: &Ctx, mode: Mode) -> Result<()> {
         (Some(_), Some(_)) => note("apps unchanged"),
         _ => {}
     }
+    session_check(&profile);
     Ok(())
+}
+
+/// The app profile reaches PATH and launchers at login. A session started before that
+/// (or before the pkg -> manax rename) won't see changes until you log in again.
+fn session_check(profile: &Path) {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let bin = profile.join("bin").display().to_string();
+    if path.split(':').any(|p| p == bin) {
+        return;
+    }
+    let old = sys::apps_profile().with_file_name("pkg");
+    let stale = path.split(':').any(|p| Path::new(p) == old.join("bin"));
+    warn(&format!(
+        "this session doesn't use the app profile yet{}: log out and back in to see these changes{}",
+        if stale {
+            " (it still uses the old pkg one)"
+        } else {
+            ""
+        },
+        if stale {
+            ", then delete the old one: rm ~/.local/state/nix/profiles/pkg*"
+        } else {
+            ""
+        }
+    ));
 }
 
 fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
