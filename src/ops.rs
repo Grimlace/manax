@@ -235,8 +235,7 @@ fn build_apps(ctx: &Ctx, mode: Mode) -> Result<()> {
         .map(|p| resolve_link(&profile, p));
     match (before, after) {
         (Some(b), Some(a)) if a != b => {
-            // What was added / removed, with versions and sizes
-            let _ = run(nix().args(["store", "diff-closures"]).arg(&b).arg(&a));
+            crate::diff::summarize("apps", &b, &a, "share/pkg/state.json");
         }
         (Some(_), Some(_)) => note("apps unchanged"),
         _ => {}
@@ -262,8 +261,9 @@ fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
     ));
     let before = sys::current_system();
     let result = if sys::have("nh") {
+        // nh lists every changed store path; pkg prints a per-app summary instead
         run(Command::new("nh")
-            .args(["os", verb])
+            .args(["os", verb, "--diff", "never"])
             .arg(&ctx.repo)
             .args(["-H", &ctx.host]))
     } else {
@@ -280,6 +280,9 @@ fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
             return Ok(());
         }
         return Err(e);
+    }
+    if let (Some(b), Some(a)) = (before, sys::current_system()) {
+        crate::diff::summarize("system", &b, &a, "etc/pkg/state.json");
     }
     Ok(())
 }

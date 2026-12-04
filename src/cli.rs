@@ -126,6 +126,16 @@ pub enum Cmd {
     /// Print shell completions
     Completions { shell: CompShell },
 
+    /// Summary between two builds (debugging)
+    #[command(name = "__diff", hide = true)]
+    Diff {
+        label: String,
+        before: PathBuf,
+        after: PathBuf,
+        #[arg(default_value = "share/pkg/state.json")]
+        state: String,
+    },
+
     /// Names for shell completion
     #[command(name = "__names", hide = true)]
     Names { kind: NameKind },

@@ -1,5 +1,6 @@
 mod cli;
 mod ctx;
+mod diff;
 mod files;
 mod ops;
 mod scan;
@@ -18,6 +19,16 @@ fn main() {
 }
 
 fn run(cli: Cli) -> anyhow::Result<()> {
+    if let Cmd::Diff {
+        label,
+        before,
+        after,
+        state,
+    } = &cli.cmd
+    {
+        diff::summarize(label, before, after, state);
+        return Ok(());
+    }
     if let Cmd::Completions { shell } = cli.cmd {
         print!("{}", completions(shell));
         return Ok(());
@@ -47,6 +58,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Undo => ops::undo(&ctx),
         Cmd::Names { kind } => ops::names(&ctx, matches!(kind, NameKind::Apps)),
         Cmd::Completions { .. } => unreachable!(),
+        Cmd::Diff { .. } => unreachable!(),
     }
 }
 
