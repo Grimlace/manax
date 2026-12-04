@@ -1,6 +1,6 @@
 { lib, rustPlatform, installShellFiles }:
 rustPlatform.buildRustPackage {
-  pname = "pkg";
+  pname = "manax";
   version = (lib.importTOML ../Cargo.toml).package.version;
 
   src = lib.fileset.toSource {
@@ -10,18 +10,23 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
 
   nativeBuildInputs = [ installShellFiles ];
+  # `mx` is the everyday name; `manax` works too. Completions cover both.
   postInstall = ''
-    installShellCompletion --cmd pkg \
-      --bash <($out/bin/pkg completions bash) \
-      --fish <($out/bin/pkg completions fish) \
-      --zsh  <($out/bin/pkg completions zsh)
+    ln -s manax $out/bin/mx
+    installShellCompletion --cmd manax \
+      --bash <($out/bin/manax completions bash) \
+      --fish <($out/bin/manax completions fish) \
+      --zsh  <($out/bin/manax completions zsh)
+    # bash and fish load completions by command name; the files cover both names
+    ln -s manax.bash $out/share/bash-completion/completions/mx.bash
+    ln -s manax.fish $out/share/fish/vendor_completions.d/mx.fish
     # nushell loads files from <data dir>/nushell/vendor/autoload on startup
-    $out/bin/pkg completions nushell > pkg.nu
-    install -Dm444 pkg.nu $out/share/nushell/vendor/autoload/pkg.nu
+    $out/bin/manax completions nushell > manax.nu
+    install -Dm444 manax.nu $out/share/nushell/vendor/autoload/manax.nu
   '';
 
   meta = {
     description = "Manage NixOS apps by profile: edits your nixos-config and rebuilds";
-    mainProgram = "pkg";
+    mainProgram = "manax";
   };
 }

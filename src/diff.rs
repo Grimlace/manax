@@ -104,7 +104,7 @@ fn signed(bytes: i128) -> String {
 }
 
 /// Print the summary between two builds of a profile or system.
-/// `state` is where that build keeps pkg's state.json, relative to its root.
+/// `state` is where that build keeps manax's state.json, relative to its root.
 pub fn summarize(label: &str, before: &Path, after: &Path, state: &str) {
     if before == after {
         return;
@@ -135,9 +135,9 @@ pub fn summarize(label: &str, before: &Path, after: &Path, state: &str) {
 
     // The same app on the other side (system <-> app profile) means it moved, not that it came or went.
     let other = if label == "system" {
-        apps_of(&crate::sys::apps_profile().join("share/pkg/state.json"))
+        apps_of(&crate::sys::apps_profile().join("share/manax/state.json"))
     } else {
-        apps_of(Path::new("/run/current-system/etc/pkg/state.json"))
+        apps_of(Path::new("/run/current-system/etc/manax/state.json"))
     };
     let elsewhere = if label == "system" {
         "app profile"

@@ -136,9 +136,9 @@ fn remove_value(t: &mut Table, key: &str, s: &str) -> bool {
 // ---------- catalog ----------
 
 const CATALOG_TEMPLATE: &str = "\
-# pkg catalog: every app you know about, grouped in profiles (one profile per app).
+# manax catalog: every app you know about, grouped in profiles (one profile per app).
 # Which of them are installed is decided per machine in hosts/<host>/packages.toml.
-# Edit by hand or with `pkg`; comments and layout are kept.
+# Edit by hand or with `mx`; comments and layout are kept.
 #
 # Apps are nixpkgs attributes unless [apps.<name>] says otherwise:
 #   source = \"nixpkgs\"   attr = \"wineWow64Packages.staging\"
@@ -374,7 +374,7 @@ impl Catalog {
         if let Some(p) = profile
             && !self.has_profile(p)
         {
-            bail!("no profile '{p}' (create it with: pkg profile add {p})");
+            bail!("no profile '{p}' (create it with: mx profile add {p})");
         }
         for p in self.profiles() {
             let t = self
@@ -414,11 +414,11 @@ impl Catalog {
 // ---------- host ----------
 
 const HOST_TEMPLATE: &str = "\
-# What this machine installs from packages/catalog.toml. Managed by `pkg`.
+# What this machine installs from packages/catalog.toml. Managed by manax (`mx`).
 #   profiles  profiles that are on: all their apps get installed...
 #   removed   ...except these
 #   extra     apps installed on their own (no profile, or their profile is off)
-#   ignore    hidden from the no-profile list in `pkg list`
+#   ignore    hidden from the no-profile list in `mx list`
 profiles = []
 removed = []
 extra = []

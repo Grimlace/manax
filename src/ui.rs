@@ -104,7 +104,7 @@ fn width() -> usize {
 
 const MAX_LINES: usize = 3;
 
-/// `pkg list`: one table row per profile, every app marked installed or not.
+/// `mx list`: one table row per profile, every app marked installed or not.
 pub fn overview(
     cat: &Catalog,
     host: &HostCfg,
@@ -148,7 +148,7 @@ pub fn overview(
             name: p,
         });
     }
-    // Apps in no profile: catalog apps without one, and things installed outside pkg.
+    // Apps in no profile: catalog apps without one, and things installed outside manax.
     let loose: Vec<(Status, String)> = cat
         .unprofiled()
         .into_iter()
@@ -173,7 +173,7 @@ pub fn overview(
             desc: if strays.is_empty() {
                 "apps not in any profile".into()
             } else {
-                "⚠ = installed outside pkg (pkg list none)".into()
+                "⚠ = installed outside manax (mx list none)".into()
             },
             cells,
             link: "none".into(),
@@ -181,7 +181,7 @@ pub fn overview(
     }
 
     // Size the apps column to what's left of the terminal, and wrap it ourselves so long
-    // profiles can be cut to MAX_LINES with a pointer to `pkg list <profile>`.
+    // profiles can be cut to MAX_LINES with a pointer to `mx list <profile>`.
     let name_w = rows.iter().map(|r| r.name.len()).max().unwrap_or(7).max(7);
     let fixed = name_w + 3 + "installed".len() + 13; // + padding and borders
     let apps_w = width().saturating_sub(fixed).max(24);
@@ -216,7 +216,7 @@ pub fn overview(
     println!(
         " {}",
         dim(&format!(
-            "● installed  ✗ not installed{pending}  ·  pkg list <profile> for details"
+            "● installed  ✗ not installed{pending}  ·  mx list <profile> for details"
         ))
     );
 }
@@ -247,13 +247,13 @@ fn wrap(cells: &[(usize, String)], width: usize, profile: &str) -> Vec<String> {
     }
     let hidden = cells.len() - shown;
     if hidden > 0 {
-        lines.push(dim(&format!("… +{hidden} more: pkg list {profile}")));
+        lines.push(dim(&format!("… +{hidden} more: mx list {profile}")));
     }
     lines.retain(|l| !l.is_empty());
     lines
 }
 
-/// `pkg info`: two-column table.
+/// `mx info`: two-column table.
 pub fn kv_table(title: &str, rows: &[(&str, String)]) {
     let mut t = Table::new();
     t.load_preset(UTF8_FULL_CONDENSED)
@@ -276,7 +276,7 @@ pub fn kv_table(title: &str, rows: &[(&str, String)]) {
     println!("{t}");
 }
 
-/// `pkg list <profile>`: one row per app.
+/// `mx list <profile>`: one row per app.
 pub fn profile_table(
     cat: &Catalog,
     host: &HostCfg,
@@ -335,7 +335,7 @@ pub fn status_cell(st: Status) -> Cell {
 
 pub fn strays_table(strays: &[Stray]) {
     if strays.is_empty() {
-        println!(" nothing installed outside pkg");
+        println!(" nothing installed outside manax");
         return;
     }
     let mut t = new_table(&["", "name", "where", "details"]);
@@ -350,7 +350,7 @@ pub fn strays_table(strays: &[Stray]) {
     println!("{t}");
     println!(
         " {}",
-        dim("adopt one: pkg add <app> -p <profile>   ·   hide it: pkg ignore <name>")
+        dim("adopt one: mx add <app> -p <profile>   ·   hide it: mx ignore <name>")
     );
 }
 

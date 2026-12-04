@@ -3,6 +3,7 @@ mod ctx;
 mod diff;
 mod files;
 mod ops;
+mod progress;
 mod scan;
 mod sys;
 mod ui;
@@ -27,6 +28,16 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     } = &cli.cmd
     {
         diff::summarize(label, before, after, state);
+        return Ok(());
+    }
+    if let Cmd::Build { installable } = &cli.cmd {
+        let out = progress::nix_build(
+            installable,
+            sys::nix()
+                .args(["build", "--no-link", "--print-out-paths"])
+                .args(installable.split_whitespace()),
+        )?;
+        print!("{out}");
         return Ok(());
     }
     if let Cmd::Completions { shell } = cli.cmd {
@@ -59,6 +70,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Names { kind } => ops::names(&ctx, matches!(kind, NameKind::Apps)),
         Cmd::Completions { .. } => unreachable!(),
         Cmd::Diff { .. } => unreachable!(),
+        Cmd::Build { .. } => unreachable!(),
     }
 }
 
@@ -66,30 +78,48 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 const APP_CMDS: &str = "add adopt install i rm uninstall remove forget mv info try ignore";
 const PROFILE_CMDS: &str = "list ls enable disable";
 
-/// clap's static completions, plus app/profile names read live from the catalog.
+/// The program answers to both names.
+const NAMES: [&str; 2] = ["manax", "mx"];
+
+/// Completions for `manax` and `mx`: clap's static ones, plus app/profile names read live
+/// from the catalog.
 fn completions(shell: CompShell) -> String {
+    match shell {
+        // one #compdef file; the second name just reuses it
+        CompShell::Zsh => {
+            completions_for(shell, "manax").replacen("#compdef manax", "#compdef manax mx", 1)
+        }
+        _ => NAMES
+            .iter()
+            .map(|b| completions_for(shell, b))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
+fn completions_for(shell: CompShell, bin: &str) -> String {
     let mut cmd = Cli::command();
     let mut buf = Vec::new();
     match shell {
         CompShell::Bash => {
-            clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, "pkg", &mut buf)
+            clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, bin, &mut buf)
         }
         CompShell::Fish => {
-            clap_complete::generate(clap_complete::Shell::Fish, &mut cmd, "pkg", &mut buf)
+            clap_complete::generate(clap_complete::Shell::Fish, &mut cmd, bin, &mut buf)
         }
         CompShell::Zsh => {
-            clap_complete::generate(clap_complete::Shell::Zsh, &mut cmd, "pkg", &mut buf)
+            clap_complete::generate(clap_complete::Shell::Zsh, &mut cmd, bin, &mut buf)
         }
         CompShell::Nushell => {
-            clap_complete::generate(clap_complete_nushell::Nushell, &mut cmd, "pkg", &mut buf)
+            clap_complete::generate(clap_complete_nushell::Nushell, &mut cmd, bin, &mut buf)
         }
     }
     let mut out = String::from_utf8(buf).unwrap_or_default();
     match shell {
         CompShell::Fish => {
             out.push_str(&format!(
-                "\ncomplete -c pkg -n '__fish_seen_subcommand_from {APP_CMDS}' -f -a '(pkg __names apps 2>/dev/null)'\n\
-                 complete -c pkg -n '__fish_seen_subcommand_from {PROFILE_CMDS}' -f -a '(pkg __names profiles 2>/dev/null)'\n"
+                "\ncomplete -c {bin} -n '__fish_seen_subcommand_from {APP_CMDS}' -f -a '({bin} __names apps 2>/dev/null)'\n\
+                 complete -c {bin} -n '__fish_seen_subcommand_from {PROFILE_CMDS}' -f -a '({bin} __names profiles 2>/dev/null)'\n"
             ));
         }
         CompShell::Bash => {
@@ -97,41 +127,46 @@ fn completions(shell: CompShell) -> String {
             let profiles = PROFILE_CMDS.replace(' ', "|");
             out.push_str(&format!(
                 r#"
-_pkg_names() {{
+_{bin}_names() {{
     local cur=${{COMP_WORDS[COMP_CWORD]}}
     if (( COMP_CWORD >= 2 )) && [[ $cur != -* ]]; then
         case ${{COMP_WORDS[1]}} in
-            {apps}) COMPREPLY=($(compgen -W "$(pkg __names apps 2>/dev/null)" -- "$cur")); return ;;
-            {profiles}) COMPREPLY=($(compgen -W "$(pkg __names profiles 2>/dev/null)" -- "$cur")); return ;;
+            {apps}) COMPREPLY=($(compgen -W "$({bin} __names apps 2>/dev/null)" -- "$cur")); return ;;
+            {profiles}) COMPREPLY=($(compgen -W "$({bin} __names profiles 2>/dev/null)" -- "$cur")); return ;;
         esac
     fi
-    _pkg "$@"
+    _{bin} "$@"
 }}
-complete -F _pkg_names -o bashdefault -o default pkg
+complete -F _{bin}_names -o bashdefault -o default {bin}
 "#
             ));
         }
         CompShell::Nushell => {
-            out = nushell_dynamic(&out);
+            out = nushell_dynamic(&out, bin);
         }
         CompShell::Zsh => {}
     }
     out
 }
 
-/// Point nushell's positional app/profile arguments at live completers.
-fn nushell_dynamic(script: &str) -> String {
+/// Point nushell's positional app/profile arguments at live completers. Each name gets its
+/// own module so the two scripts can live in one file.
+fn nushell_dynamic(script: &str, bin: &str) -> String {
     let mut out = String::new();
     let mut current = String::new();
+    let (apps_c, profiles_c) = (
+        format!("nu-complete {bin} apps"),
+        format!("nu-complete {bin} profiles"),
+    );
     for line in script.lines() {
         let t = line.trim_start();
-        if let Some(rest) = t.strip_prefix("export extern \"pkg ") {
+        if let Some(rest) = t.strip_prefix(&format!("export extern \"{bin} ")) {
             current = rest.split('"').next().unwrap_or("").to_string();
         }
         let completer = if APP_CMDS.split(' ').any(|c| c == current) {
-            Some("nu-complete pkg apps")
+            Some(&apps_c)
         } else if PROFILE_CMDS.split(' ').any(|c| c == current) {
-            Some("nu-complete pkg profiles")
+            Some(&profiles_c)
         } else {
             None
         };
@@ -151,24 +186,30 @@ fn nushell_dynamic(script: &str) -> String {
                     }
                 }
             }
-            // `pkg mv <app> <profile>`: the second argument is a profile
+            // `mx mv <app> <profile>`: the second argument is a profile
             if current == "mv"
                 && l.trim_start()
-                    .starts_with("profile: string@\"nu-complete pkg apps\"")
+                    .starts_with(&format!("profile: string@\"{apps_c}\""))
             {
-                l = l.replace("nu-complete pkg apps", "nu-complete pkg profiles");
+                l = l.replace(&apps_c, &profiles_c);
             }
         }
         out.push_str(&l);
         out.push('\n');
     }
-    let defs = "  def \"nu-complete pkg apps\" [] { ^pkg __names apps | lines }\n  def \"nu-complete pkg profiles\" [] { ^pkg __names profiles | lines }\n";
-    match out.find("module completions {\n") {
+    let defs = format!(
+        "  def \"{apps_c}\" [] {{ ^{bin} __names apps | lines }}\n  def \"{profiles_c}\" [] {{ ^{bin} __names profiles | lines }}\n"
+    );
+    let module = format!("{bin}_completions");
+    out = out
+        .replace("module completions {", &format!("module {module} {{"))
+        .replace("use completions *", &format!("use {module} *"));
+    match out.find(&format!("module {module} {{\n")) {
         Some(i) => {
-            let at = i + "module completions {\n".len();
+            let at = i + format!("module {module} {{\n").len();
             out.insert_str(at, &format!("\n{defs}"));
         }
-        None => out.push_str(defs),
+        None => out.push_str(&defs),
     }
     out
 }

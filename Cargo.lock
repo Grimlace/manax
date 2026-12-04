@@ -302,6 +302,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "manax"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "clap_complete",
+ "clap_complete_nushell",
+ "comfy-table",
+ "serde",
+ "serde_json",
+ "terminal_size",
+ "toml_edit",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -350,21 +365,6 @@ dependencies = [
  "redox_syscall",
  "smallvec",
  "windows-link 0.2.1",
-]
-
-[[package]]
-name = "pkg"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "clap",
- "clap_complete",
- "clap_complete_nushell",
- "comfy-table",
- "serde",
- "serde_json",
- "terminal_size",
- "toml_edit",
 ]
 
 [[package]]

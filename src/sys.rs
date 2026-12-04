@@ -49,13 +49,13 @@ pub fn nix() -> Command {
     c
 }
 
-// ---------- /etc/pkg/state.json, written by nix/module.nix ----------
+// ---------- /etc/manax/state.json, written by nix/module.nix ----------
 
 #[derive(Deserialize, Default)]
 pub struct Running {
     #[serde(default)]
     pub apps: HashMap<String, RunApp>,
-    /// false when the running system wasn't built with pkg's module yet
+    /// false when the running system wasn't built with manax's module yet
     #[serde(skip)]
     pub known: bool,
 }
@@ -70,15 +70,15 @@ pub struct RunApp {
 }
 
 impl Running {
-    /// What's live: the running system's part (its etc/pkg/state.json) plus the app profile's part.
-    /// PKG_STATE=file:file overrides both (for testing).
+    /// What's live: the running system's part (its etc/manax/state.json) plus the app profile's part.
+    /// MANAX_STATE=file:file overrides both (for testing).
     pub fn load() -> Running {
-        let files: Vec<String> = match std::env::var("PKG_STATE") {
+        let files: Vec<String> = match std::env::var("MANAX_STATE") {
             Ok(v) => v.split(':').map(String::from).collect(),
             Err(_) => vec![
-                "/run/current-system/etc/pkg/state.json".into(),
+                "/run/current-system/etc/manax/state.json".into(),
                 apps_profile()
-                    .join("share/pkg/state.json")
+                    .join("share/manax/state.json")
                     .display()
                     .to_string(),
             ],
@@ -103,7 +103,7 @@ impl Running {
 
 /// The Nix profile holding ordinary apps (on PATH via the NixOS module).
 pub fn apps_profile() -> std::path::PathBuf {
-    crate::ctx::home().join(".local/state/nix/profiles/pkg")
+    crate::ctx::home().join(".local/state/nix/profiles/manax")
 }
 
 /// The system generation that's running now.

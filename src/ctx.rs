@@ -1,4 +1,4 @@
-//! Where things are: the nixos-config repo, this host, and pkg's files inside it.
+//! Where things are: the nixos-config repo, this host, and manax's files inside it.
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
 
@@ -17,8 +17,8 @@ impl Ctx {
         let repo = expand(&repo);
         if !repo.join("flake.nix").exists() {
             bail!(
-                "{} has no flake.nix. Point pkg at your nixos-config with --repo, PKG_REPO, \
-                 or `repo = \"...\"` in ~/.config/pkg/config.toml",
+                "{} has no flake.nix. Point manax at your nixos-config with --repo, MANAX_REPO, \
+                 or `repo = \"...\"` in ~/.config/manax/config.toml",
                 repo.display()
             );
         }
@@ -32,7 +32,7 @@ impl Ctx {
         };
         if !repo.join("hosts").join(&host).is_dir() {
             bail!(
-                "no hosts/{host} in {}. Use --host or PKG_HOST.",
+                "no hosts/{host} in {}. Use --host or MANAX_HOST.",
                 repo.display()
             );
         }
@@ -75,12 +75,12 @@ fn expand(p: &Path) -> PathBuf {
     }
 }
 
-/// `repo = "..."` from ~/.config/pkg/config.toml
+/// `repo = "..."` from ~/.config/manax/config.toml
 fn config_repo() -> Option<PathBuf> {
     let dir = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| home().join(".config"));
-    let text = std::fs::read_to_string(dir.join("pkg/config.toml")).ok()?;
+    let text = std::fs::read_to_string(dir.join("manax/config.toml")).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     doc.get("repo")?.as_str().map(PathBuf::from)
 }

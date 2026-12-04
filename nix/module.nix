@@ -1,4 +1,4 @@
-# System part of pkg: NixOS-option apps, flatpaks, `system = true` apps, plus pkg itself.
+# System part of manax: NixOS-option apps, flatpaks, `system = true` apps, plus manax itself.
 # Ordinary apps live in the user profile built by ./apps.nix (see resolve.nix).
 { catalog, host, inputs ? { }, src, ... }@args:
 { lib, pkgs, ... }:
@@ -17,16 +17,16 @@ let
 
   packages = filter (p: p != null) (map (r.pkgOf pkgs) r.systemApps);
 
-  pkgBin = pkgs.callPackage (src + "/nix/package.nix") { };
+  manaxBin = pkgs.callPackage (src + "/nix/package.nix") { };
 in {
   config = lib.mkMerge ([
     {
-      environment.systemPackages = packages ++ [ pkgBin pkgs.nh ];
-      environment.etc."pkg/state.json".text = builtins.toJSON (r.stateFor pkgs r.systemApps);
-      environment.pathsToLink = [ "/share/nushell" ];   # nushell completions (pkg, ...)
+      environment.systemPackages = packages ++ [ manaxBin ];
+      environment.etc."manax/state.json".text = builtins.toJSON (r.stateFor pkgs r.systemApps);
+      environment.pathsToLink = [ "/share/nushell" ];   # nushell completions (manax, ...)
 
       # The user profile with the ordinary apps: on PATH, in menus (XDG_DATA_DIRS), etc.
-      environment.profiles = lib.mkAfter [ "$HOME/.local/state/nix/profiles/pkg" ];
+      environment.profiles = lib.mkAfter [ "$HOME/.local/state/nix/profiles/manax" ];
     }
     (if flatpaks != [ ] then {
       services.flatpak.enable = true;

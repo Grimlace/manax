@@ -7,17 +7,17 @@ use std::path::PathBuf;
 /// hosts/<host>/packages.toml), rebuilds the system, and commits on success.
 /// If the rebuild fails, the files are put back as they were.
 #[derive(Parser)]
-#[command(name = "pkg", version, max_term_width = 100)]
+#[command(name = "manax", version, max_term_width = 100)]
 pub struct Cli {
-    /// nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/pkg/config.toml]
-    #[arg(long, global = true, env = "PKG_REPO", value_name = "DIR")]
+    /// nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/manax/config.toml]
+    #[arg(long, global = true, env = "MANAX_REPO", value_name = "DIR")]
     pub repo: Option<PathBuf>,
 
     /// Host in hosts/<name> [default: this machine's hostname]
-    #[arg(long, global = true, env = "PKG_HOST", value_name = "NAME")]
+    #[arg(long, global = true, env = "MANAX_HOST", value_name = "NAME")]
     pub host: Option<String>,
 
-    /// Only edit the config; apply later with `pkg rebuild`
+    /// Only edit the config; apply later with `mx rebuild`
     #[arg(short = 'n', long, global = true)]
     pub no_apply: bool,
 
@@ -120,7 +120,7 @@ pub enum Cmd {
     #[command(visible_alias = "up")]
     Update { inputs: Vec<String> },
 
-    /// Revert the last pkg change and rebuild
+    /// Revert the last manax change and rebuild
     Undo,
 
     /// Print shell completions
@@ -132,9 +132,13 @@ pub enum Cmd {
         label: String,
         before: PathBuf,
         after: PathBuf,
-        #[arg(default_value = "share/pkg/state.json")]
+        #[arg(default_value = "share/manax/state.json")]
         state: String,
     },
+
+    /// Build something with the progress box (debugging)
+    #[command(name = "__build", hide = true)]
+    Build { installable: String },
 
     /// Names for shell completion
     #[command(name = "__names", hide = true)]

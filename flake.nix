@@ -1,5 +1,5 @@
 {
-  description = "pkg: manage NixOS apps by profile (edits nixos-config, then rebuilds)";
+  description = "manax: manage NixOS apps by profile (edits nixos-config, then rebuilds)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -11,13 +11,13 @@
       packages = forAll (pkgs: { default = pkgs.callPackage ./nix/package.nix { }; });
 
       # In nixos-config's flake.nix:
-      #   (pkg.lib.module { catalog = ./packages/catalog.toml;
+      #   (manax.lib.module { catalog = ./packages/catalog.toml;
       #                     host = ./hosts/${name}/packages.toml; inherit inputs; })
-      # Built with the system's own nixpkgs, so pkg adds no second nixpkgs.
+      # Built with the system's own nixpkgs, so manax adds no second nixpkgs.
       lib.module = args: import ./nix/module.nix (args // { src = self; });
 
-      # The user profile with ordinary apps (built by `pkg`, no sudo). In nixos-config:
-      #   pkgApps.<host> = pkg.lib.appsEnv { pkgs = nixosConfigurations.<host>.pkgs; catalog = ...; host = ...; inherit inputs; };
+      # The user profile with ordinary apps (built by `manax`, no sudo). In nixos-config:
+      #   manaxApps.<host> = manax.lib.appsEnv { pkgs = nixosConfigurations.<host>.pkgs; catalog = ...; host = ...; inherit inputs; };
       lib.appsEnv = args: import ./nix/apps.nix args;
 
       devShells = forAll (pkgs: {

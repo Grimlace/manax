@@ -24,7 +24,7 @@ pub fn strays(cat: &Catalog, host: &HostCfg, running: &Running) -> Vec<Stray> {
         .filter_map(|a| cat.spec(a).id)
         .collect();
 
-    // What pkg accounts for: store paths and package names of installed catalog apps.
+    // What manax accounts for: store paths and package names of installed catalog apps.
     let mut roots = HashSet::new();
     let mut names: HashSet<String> = catalog.clone();
     for app in running.apps.values() {

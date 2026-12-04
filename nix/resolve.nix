@@ -1,8 +1,8 @@
-# Reads pkg's TOML files and works out what to install. Shared by the NixOS module
+# Reads manax's TOML files and works out what to install. Shared by the NixOS module
 # (system part) and appsEnv (the user profile that holds ordinary apps).
 #
 # Two places an app can end up:
-#   user profile  ~/.local/state/nix/profiles/pkg: plain packages (nixpkgs, flake,
+#   user profile  ~/.local/state/nix/profiles/manax: plain packages (nixpkgs, flake,
 #                 appimage, custom). Changing these needs no sudo and no system rebuild.
 #   system        apps that need NixOS (source = "nixos"), flatpaks, and anything
 #                 marked `system = true` (e.g. apps other services must find via D-Bus).
@@ -21,7 +21,7 @@ let
 
   profileApps = p:
     if profiles ? ${p} then profiles.${p}.apps or [ ]
-    else throw "pkg: profile '${p}' is enabled in ${toString host} but missing from ${toString catalog}";
+    else throw "manax: profile '${p}' is enabled in ${toString host} but missing from ${toString catalog}";
 
   profileOf = n:
     let ps = filter (p: elem n (profiles.${p}.apps or [ ])) (builtins.attrNames profiles);
@@ -44,15 +44,15 @@ in rec {
     let s = spec n; system = pkgs.stdenv.hostPlatform.system; in
     if s.source == "nixpkgs" then
       lib.attrByPath (lib.splitString "." (s.attr or n))
-        (throw "pkg: '${s.attr or n}' is not in nixpkgs (app '${n}'). Try: pkg search ${n}") pkgs
+        (throw "manax: '${s.attr or n}' is not in nixpkgs (app '${n}'). Try: pkg search ${n}") pkgs
     else if s.source == "flake" then
       let input = inputs.${s.input or n}
-            or (throw "pkg: flake input '${s.input or n}' is missing from flake.nix (app '${n}')");
+            or (throw "manax: flake input '${s.input or n}' is missing from flake.nix (app '${n}')");
       in input.packages.${system}.${s.package or "default"}
     else if s.source == "appimage" then mkAppImage pkgs n s
     else if s.source == "custom" then import (customDir + "/${n}.nix") { inherit pkgs lib inputs; }
     else if s.source == "nixos" || s.source == "flatpak" then null
-    else throw "pkg: app '${n}' has unknown source '${s.source}'";
+    else throw "manax: app '${n}' has unknown source '${s.source}'";
 
   mkAppImage = pkgs: n: s:
     let
@@ -72,7 +72,7 @@ in rec {
       '';
     };
 
-  # What got built, for `pkg list` (pending changes, versions, sizes, stray detection).
+  # What got built, for `mx list` (pending changes, versions, sizes, stray detection).
   stateFor = pkgs: names: {
     apps = lib.genAttrs names (n:
       let s = spec n; p = pkgOf pkgs n; in {

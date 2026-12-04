@@ -3,6 +3,7 @@
 use crate::cli::{AddArgs, Mode};
 use crate::ctx::Ctx;
 use crate::files::{Catalog, HostCfg, Spec};
+use crate::progress;
 use crate::scan;
 use crate::sys::{self, Running, capture, git, nix, run};
 use crate::ui::{self, Status, bold, dim, green, note, step, warn};
@@ -80,11 +81,11 @@ impl<'a> Session<'a> {
         // A flake only sees files git knows about.
         let rel: Vec<&Path> = files.iter().map(|f| self.ctx.rel(f)).collect();
         capture(git(&self.ctx.repo).arg("add").arg("--").args(&rel))?;
-        let message = format!("pkg: {}", self.msgs.join("; "));
+        let message = format!("manax: {}", self.msgs.join("; "));
 
         if self.ctx.no_apply {
             step(&format!(
-                "saved ({}); apply with: pkg rebuild",
+                "saved ({}); apply with: mx rebuild",
                 self.msgs.join("; ")
             ));
             return Ok(());
@@ -188,8 +189,8 @@ fn explain_moves() {
             .and_then(|v| v["apps"].as_object().map(|o| o.keys().cloned().collect()))
             .unwrap_or_default()
     };
-    let in_system = keys(PathBuf::from("/run/current-system/etc/pkg/state.json"));
-    let in_profile = keys(sys::apps_profile().join("share/pkg/state.json"));
+    let in_system = keys(PathBuf::from("/run/current-system/etc/manax/state.json"));
+    let in_profile = keys(sys::apps_profile().join("share/manax/state.json"));
     let moving: Vec<&String> = in_system.intersection(&in_profile).collect();
     if !moving.is_empty() {
         note(&format!(
@@ -200,7 +201,7 @@ fn explain_moves() {
     }
 }
 
-/// Profile links are relative (pkg -> pkg-12-link -> /nix/store/...): follow them.
+/// Profile links are relative (manax -> manax-12-link -> /nix/store/...): follow them.
 fn resolve_link(link: &Path, target: PathBuf) -> PathBuf {
     let full = if target.is_absolute() {
         target
@@ -211,12 +212,15 @@ fn resolve_link(link: &Path, target: PathBuf) -> PathBuf {
 }
 
 fn build_apps(ctx: &Ctx, mode: Mode) -> Result<()> {
-    let attr = format!("{}#pkgApps.{}", ctx.repo.display(), ctx.host);
+    let attr = format!("{}#manaxApps.{}", ctx.repo.display(), ctx.host);
     if mode == Mode::Build {
-        step("building apps (no switch)");
-        return run(nix().args(["build", "--no-link", "--print-out-paths", &attr]));
+        let out = progress::nix_build(
+            "building apps (no switch)",
+            nix().args(["build", "--no-link", "--print-out-paths", &attr]),
+        )?;
+        note(&format!("built {}", out.trim()));
+        return Ok(());
     }
-    step("updating apps (no sudo)");
     let profile = sys::apps_profile();
     if let Some(dir) = profile.parent() {
         std::fs::create_dir_all(dir)?;
@@ -224,18 +228,21 @@ fn build_apps(ctx: &Ctx, mode: Mode) -> Result<()> {
     let before = std::fs::read_link(&profile)
         .ok()
         .map(|p| resolve_link(&profile, p));
-    run(nix()
-        .arg("build")
-        .arg("--no-link")
-        .arg("--profile")
-        .arg(&profile)
-        .arg(&attr))?;
+    progress::nix_build(
+        "updating apps (no sudo)",
+        nix()
+            .arg("build")
+            .arg("--no-link")
+            .arg("--profile")
+            .arg(&profile)
+            .arg(&attr),
+    )?;
     let after = std::fs::read_link(&profile)
         .ok()
         .map(|p| resolve_link(&profile, p));
     match (before, after) {
         (Some(b), Some(a)) if a != b => {
-            crate::diff::summarize("apps", &b, &a, "share/pkg/state.json");
+            crate::diff::summarize("apps", &b, &a, "share/manax/state.json");
         }
         (Some(_), Some(_)) => note("apps unchanged"),
         _ => {}
@@ -250,26 +257,56 @@ fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
         Mode::Test => "test",
         Mode::Build => "build",
     };
-    if mode == Mode::Build {
-        step(&format!("building {} (no switch)", ctx.host));
-        let attr = format!("{}.config.system.build.toplevel", ctx.flake_attr());
-        return run(nix().args(["build", "--no-link", "--print-out-paths", &attr]));
-    }
-    step(&format!(
-        "rebuilding the system: {} ({verb}, needs sudo)",
-        ctx.host
-    ));
-    let before = sys::current_system();
-    let result = if sys::have("nh") {
-        // nh lists every changed store path; pkg prints a per-app summary instead
-        run(Command::new("nh")
-            .args(["os", verb, "--diff", "never"])
-            .arg(&ctx.repo)
-            .args(["-H", &ctx.host]))
+    // Build first, as you (no sudo), with the progress box; sudo only to activate it.
+    let attr = format!("{}.config.system.build.toplevel", ctx.flake_attr());
+    let title = if mode == Mode::Build {
+        format!("building {} (no switch)", ctx.host)
     } else {
-        let flake = format!("{}#{}", ctx.repo.display(), ctx.host);
-        run(Command::new("sudo").args(["nixos-rebuild", verb, "--flake", &flake]))
+        format!("building the system: {}", ctx.host)
     };
+    let out = progress::nix_build(
+        &title,
+        nix().args(["build", "--no-link", "--print-out-paths", &attr]),
+    )?;
+    let new = PathBuf::from(out.trim());
+    if mode == Mode::Build {
+        note(&format!("built {}", new.display()));
+        return Ok(());
+    }
+    let before = sys::current_system();
+    if before.as_deref() == Some(new.as_path()) && mode != Mode::Boot {
+        note("system unchanged");
+        return Ok(());
+    }
+    step(&format!("activating ({verb}, needs sudo)"));
+    if mode != Mode::Test {
+        run(Command::new("sudo")
+            .args([
+                "nix-env",
+                "--profile",
+                "/nix/var/nix/profiles/system",
+                "--set",
+            ])
+            .arg(&new))?;
+    }
+    // Like nixos-rebuild: run the switch as its own unit, so it finishes even if the
+    // terminal or session that started it goes away.
+    let result = run(Command::new("sudo")
+        .args([
+            "systemd-run",
+            "-E",
+            "LOCALE_ARCHIVE",
+            "-E",
+            "NIXOS_INSTALL_BOOTLOADER",
+            "--collect",
+            "--no-ask-password",
+            "--pipe",
+            "--quiet",
+            "--service-type=exec",
+            "--unit=manax-switch-to-configuration",
+        ])
+        .arg(new.join("bin/switch-to-configuration"))
+        .arg(verb));
     if let Err(e) = result {
         // Activation can fail *after* switching (a service that won't start). The new
         // system is live then, so the config must stay as it is.
@@ -281,8 +318,8 @@ fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
         }
         return Err(e);
     }
-    if let (Some(b), Some(a)) = (before, sys::current_system()) {
-        crate::diff::summarize("system", &b, &a, "etc/pkg/state.json");
+    if let Some(b) = before {
+        crate::diff::summarize("system", &b, &new, "etc/manax/state.json");
     }
     Ok(())
 }
@@ -294,7 +331,7 @@ pub fn list(ctx: &Ctx, profile: Option<String>, installed: bool) -> Result<()> {
     let running = Running::load();
     if !running.known {
         ui::warn(
-            "the running system wasn't built with pkg yet; showing what the config says (run `pkg rebuild`)",
+            "the running system wasn't built with manax yet; showing what the config says (run `mx rebuild`)",
         );
     }
     match profile.as_deref() {
@@ -315,7 +352,7 @@ pub fn list(ctx: &Ctx, profile: Option<String>, installed: bool) -> Result<()> {
             }
             println!(
                 " {}  {}",
-                bold("outside pkg"),
+                bold("outside manax"),
                 dim("installed some other way")
             );
             ui::strays_table(&scan::strays(&s.cat, &s.host, &running));
@@ -350,7 +387,7 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
         let strays = scan::strays(&s.cat, &s.host, &running);
         if let Some(st) = strays.iter().find(|x| x.name == app) {
             println!(
-                "{} is installed outside pkg ({}): {}",
+                "{} is installed outside manax ({}): {}",
                 bold(app),
                 st.kind,
                 st.detail
@@ -358,11 +395,11 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
             print_declared_in(ctx, app);
             if st.kind == "system" {
                 println!(
-                    "adopt it: pkg add {app} -p <profile>  (then drop it from the module that installs it)"
+                    "adopt it: mx add {app} -p <profile>  (then drop it from the module that installs it)"
                 );
             } else {
                 println!(
-                    "adopt it: pkg add {app} -p <profile> --appimage <url>  (or --flake / --flatpak), then delete the loose copy"
+                    "adopt it: mx add {app} -p <profile> --appimage <url>  (or --flake / --flatpak), then delete the loose copy"
                 );
             }
             return Ok(());
@@ -432,7 +469,7 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
     Ok(())
 }
 
-/// Mentions of an app in the repo's .nix files (outside pkg's own files).
+/// Mentions of an app in the repo's .nix files (outside manax's own files).
 fn declared_in(ctx: &Ctx, app: &str) -> Option<String> {
     let out = capture(git(&ctx.repo).args(["grep", "-n", "-w", "-F", app, "--", "*.nix"])).ok()?;
     let hits: Vec<&str> = out
@@ -508,7 +545,7 @@ pub fn search(ctx: &Ctx, query: &[String]) -> Result<()> {
     if total > 30 {
         note(&format!("showing 30 of {total}; be more specific"));
     }
-    note("install: pkg add <attr> -p <profile>   ·   try first: pkg try <attr>");
+    note("install: mx add <attr> -p <profile>   ·   try first: mx try <attr>");
     Ok(())
 }
 
@@ -566,7 +603,7 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
         && let (Some(p), Some(cur)) = (&a.profile, s.cat.profile_of(app))
         && *p != cur
     {
-        bail!("{app} is already in profile '{cur}'. Move it with: pkg mv {app} {p}");
+        bail!("{app} is already in profile '{cur}'. Move it with: mx mv {app} {p}");
     }
 
     // Where it comes from
@@ -615,7 +652,7 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
                 std::fs::write(
                     &path,
                     format!(
-                        "# Built by pkg for the `{app}` app. Return a package (derivation).\n{{ pkgs, lib, inputs, ... }}:\npkgs.{app}\n"
+                        "# Built by manax for the `{app}` app. Return a package (derivation).\n{{ pkgs, lib, inputs, ... }}:\npkgs.{app}\n"
                     ),
                 )?;
                 bail!(
@@ -681,8 +718,8 @@ fn add_flake_input(s: &mut Session, name: &str, url: &str) -> Result<()> {
     }
     let marker = text
         .lines()
-        .position(|l| l.contains("pkg:inputs"))
-        .context("flake.nix has no `# pkg:inputs` marker line inside `inputs = { ... }`; add one where pkg should put new inputs")?;
+        .position(|l| l.contains("manax:inputs"))
+        .context("flake.nix has no `# manax:inputs` marker line inside `inputs = { ... }`; add one where manax should put new inputs")?;
     let mut lines: Vec<String> = text.lines().map(String::from).collect();
     let indent: String = lines[marker]
         .chars()
@@ -704,7 +741,7 @@ pub fn install(ctx: &Ctx, apps: &[String]) -> Result<()> {
     let mut s = Session::open(ctx)?;
     for app in apps {
         if !s.cat.has_app(app) {
-            bail!("'{app}' isn't in the catalog. Add it: pkg add {app} -p <profile>");
+            bail!("'{app}' isn't in the catalog. Add it: mx add {app} -p <profile>");
         }
         if s.host.wants(&s.cat, app) {
             note(&format!("{app} is already installed"));
@@ -723,7 +760,7 @@ pub fn rm(ctx: &Ctx, apps: &[String]) -> Result<()> {
             let strays = scan::strays(&s.cat, &s.host, &Running::load());
             match strays.iter().find(|x| x.name == *app) {
                 Some(st) => bail!(
-                    "{app} wasn't installed by pkg ({}: {}). Remove it there{}",
+                    "{app} wasn't installed by manax ({}: {}). Remove it there{}",
                     st.kind,
                     st.detail,
                     if st.kind == "flatpak" {
@@ -859,7 +896,7 @@ pub fn ignore(ctx: &Ctx, names: &[String], undo: bool) -> Result<()> {
     s.finish()
 }
 
-/// `pkg rebuild`: apply the config as it is, then commit pkg's files if they changed.
+/// `mx rebuild`: apply the config as it is, then commit manax's files if they changed.
 pub fn rebuild_cmd(ctx: &Ctx, mode: Mode) -> Result<()> {
     apply(
         ctx,
@@ -884,7 +921,7 @@ pub fn rebuild_cmd(ctx: &Ctx, mode: Mode) -> Result<()> {
         .map(|f| ctx.rel(f))
         .collect();
     capture(git(&ctx.repo).arg("add").arg("--").args(&rel))?;
-    commit(ctx, &rel, "pkg: apply package changes")?;
+    commit(ctx, &rel, "manax: apply package changes")?;
     println!("{} system matches the config", green("✓"));
     Ok(())
 }
@@ -910,7 +947,7 @@ pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
         return Ok(());
     }
     if ctx.no_apply {
-        step("flake.lock updated; apply with: pkg rebuild");
+        step("flake.lock updated; apply with: mx rebuild");
         return Ok(());
     }
     if let Err(e) = apply(ctx, Mode::Switch, Scope::All) {
@@ -920,7 +957,7 @@ pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
         bail!("{e:#}\nnothing changed: flake.lock was put back");
     }
     let msg = format!(
-        "pkg: update {}",
+        "manax: update {}",
         if inputs.is_empty() {
             "all inputs".to_string()
         } else {
@@ -936,9 +973,15 @@ pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
 }
 
 pub fn undo(ctx: &Ctx) -> Result<()> {
-    let out = capture(git(&ctx.repo).args(["log", "-1", "--format=%H%x09%s", "--grep=^pkg: "]))?;
+    let out = capture(git(&ctx.repo).args([
+        "log",
+        "-1",
+        "-E",
+        "--format=%H%x09%s",
+        "--grep=^(pkg|manax): ",
+    ]))?;
     let Some((sha, subject)) = out.trim().split_once('\t') else {
-        bail!("no pkg change to undo")
+        bail!("no manax change to undo")
     };
     let files = capture(git(&ctx.repo).args(["show", "--name-only", "--format=", sha]))?;
     let files: Vec<&str> = files.lines().filter(|l| !l.is_empty()).collect();
@@ -963,15 +1006,20 @@ pub fn undo(ctx: &Ctx) -> Result<()> {
         Scope::All
     };
     if ctx.no_apply {
-        capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("pkg: undo \"{subject}\"")]))?;
-        step("reverted in the config; apply with: pkg rebuild");
+        capture(git(&ctx.repo).args([
+            "commit",
+            "-q",
+            "-m",
+            &format!("manax: undo \"{subject}\""),
+        ]))?;
+        step("reverted in the config; apply with: mx rebuild");
         return Ok(());
     }
     if let Err(e) = apply(ctx, Mode::Switch, scope) {
         let _ = capture(git(&ctx.repo).args(["revert", "--abort"]));
         bail!("{e:#}\nnothing changed: the revert was aborted");
     }
-    capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("pkg: undo \"{subject}\"")]))?;
+    capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("manax: undo \"{subject}\"")]))?;
     println!("{} undone: {subject}", green("✓"));
     Ok(())
 }
