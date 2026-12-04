@@ -155,6 +155,7 @@ pub fn apply(ctx: &Ctx, mode: Mode, scope: Scope) -> Result<()> {
     if scope == Scope::Apps || mode == Mode::Apps {
         return Ok(());
     }
+    explain_moves();
     if let Err(e) = rebuild_system(ctx, mode) {
         if mode != Mode::Build
             && let Some(old) = apps_before
@@ -175,6 +176,28 @@ pub fn apply(ctx: &Ctx, mode: Mode, scope: Scope) -> Result<()> {
         return Err(e);
     }
     Ok(())
+}
+
+/// Apps the running system has that now live in the app profile show up as REMOVED in
+/// the system diff. Say so before that diff appears.
+fn explain_moves() {
+    let keys = |path: PathBuf| -> std::collections::BTreeSet<String> {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v["apps"].as_object().map(|o| o.keys().cloned().collect()))
+            .unwrap_or_default()
+    };
+    let in_system = keys(PathBuf::from("/run/current-system/etc/pkg/state.json"));
+    let in_profile = keys(sys::apps_profile().join("share/pkg/state.json"));
+    let moving: Vec<&String> = in_system.intersection(&in_profile).collect();
+    if !moving.is_empty() {
+        note(&format!(
+            "{} apps move from the system to your app profile; the system diff lists them as REMOVED, \
+             but they stay installed (log out and back in once so PATH and menus pick up the profile)",
+            moving.len()
+        ));
+    }
 }
 
 /// Profile links are relative (pkg -> pkg-12-link -> /nix/store/...): follow them.
