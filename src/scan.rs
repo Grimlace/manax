@@ -145,11 +145,19 @@ pub fn strays(cat: &Catalog, host: &HostCfg, running: &Running) -> Vec<Stray> {
         }
     }
 
+    // commands an AppImage installed for itself belong to that AppImage
+    let helpers: HashSet<std::path::PathBuf> = crate::appimage::list()
+        .into_iter()
+        .flat_map(|l| l.helpers)
+        .collect();
     // 4. binaries and AppImages outside Nix
     let local_bin = home().join(".local/bin");
     if let Ok(entries) = std::fs::read_dir(&local_bin) {
         for e in entries.flatten() {
             let p = e.path();
+            if helpers.contains(&p) {
+                continue;
+            }
             let Ok(meta) = std::fs::symlink_metadata(&p) else {
                 continue;
             };

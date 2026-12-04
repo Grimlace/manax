@@ -369,7 +369,11 @@ pub fn strays_table(strays: &[Stray]) {
     let mut t = new_table(&["", "name", "where", "details"]);
     for s in strays {
         t.add_row(vec![
-            Cell::new("⚠").fg(Color::Yellow),
+            if s.kind == "appimage" {
+                Cell::new("●").fg(Color::Green)
+            } else {
+                Cell::new("⚠").fg(Color::Yellow)
+            },
             Cell::new(&s.name).add_attribute(Attribute::Bold),
             Cell::new(&s.kind),
             Cell::new(truncate(&s.detail, 60)),

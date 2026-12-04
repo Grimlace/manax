@@ -33,6 +33,8 @@ pub struct Loose {
     pub file: PathBuf,
     /// our launcher entry, if it has one yet
     pub entry: Option<PathBuf>,
+    /// commands in ~/.local/bin that run it (e.g. T3 Code's `t3`): they belong to the app
+    pub helpers: Vec<PathBuf>,
 }
 
 fn is_appimage(p: &Path) -> bool {
@@ -132,6 +134,7 @@ pub fn list() -> Vec<Loose> {
             title,
             version: desktop_get(text, "X-AppImage-Version").unwrap_or_default(),
             entry: entry.map(|(p, _)| p.clone()),
+            helpers: helpers_of(&file),
             file,
         });
     }
@@ -396,6 +399,13 @@ pub fn sync(quiet: bool) -> Result<()> {
     // 2. entries for AppImages that don't have one
     let mut made: Vec<(String, PathBuf)> = vec![];
     for l in list() {
+        // helper commands that still point at the download (moved now or earlier)
+        let was = home()
+            .join("Downloads")
+            .join(l.file.file_name().unwrap_or_default());
+        for h in fix_helpers(&was, &l.file) {
+            say(&format!("pointed {} at ~/AppImages", h.display()));
+        }
         if l.entry.is_some() {
             made.push((l.name.clone(), l.file.clone()));
             continue;
@@ -464,6 +474,10 @@ pub fn sync(quiet: bool) -> Result<()> {
 /// Delete an AppImage and its launcher entry.
 pub fn remove(l: &Loose) -> Result<()> {
     std::fs::remove_file(&l.file).with_context(|| format!("deleting {}", l.file.display()))?;
+    // its commands in ~/.local/bin (only the link there; the app's own folder stays)
+    for h in &l.helpers {
+        let _ = std::fs::remove_file(h);
+    }
     if let Some(e) = &l.entry {
         drop_entry(e);
     }
@@ -478,7 +492,7 @@ pub fn ls() {
         );
         return;
     }
-    let mut t = ui::new_table(&["", "app", "name", "version", "size", "file"]);
+    let mut t = ui::new_table(&["", "app", "name", "version", "size", "commands", "file"]);
     for l in &all {
         let size = std::fs::metadata(&l.file)
             .map(|m| human_size(m.len()))
@@ -497,6 +511,14 @@ pub fn ls() {
                 &l.version
             }),
             Cell::new(size),
+            Cell::new(
+                l.helpers
+                    .iter()
+                    .filter_map(|h| h.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            ),
             Cell::new(l.file.file_name().unwrap_or_default().to_string_lossy()),
         ]);
     }
@@ -507,4 +529,57 @@ pub fn ls() {
             "● in the app launcher  … not yet (mx ap sync)  ·  mx remove <app>  ·  mx ap keep <app> <url> = declare it in the config"
         )
     );
+}
+
+/// Scripts an AppImage installs to run itself (in ~/.local/bin, often a link into the
+/// app's own folder): the resolved file, if it's a small text file.
+fn script_text(entry: &Path) -> Option<(PathBuf, String)> {
+    let real = std::fs::canonicalize(entry).ok()?;
+    let meta = std::fs::metadata(&real).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(&real).ok()?;
+    if bytes.starts_with(b"\x7fELF") {
+        return None;
+    }
+    Some((real, String::from_utf8(bytes).ok()?))
+}
+
+fn local_bin() -> Vec<PathBuf> {
+    std::fs::read_dir(home().join(".local/bin"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect()
+}
+
+/// ~/.local/bin entries whose script mentions this AppImage's file name.
+fn helpers_of(file: &Path) -> Vec<PathBuf> {
+    let Some(name) = file.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+        return vec![];
+    };
+    local_bin()
+        .into_iter()
+        .filter(|e| script_text(e).is_some_and(|(_, t)| t.contains(&name)))
+        .collect()
+}
+
+/// After a move: point the app's helper scripts at the new path (only files in $HOME).
+fn fix_helpers(old: &Path, new: &Path) -> Vec<PathBuf> {
+    let (old, new) = (old.display().to_string(), new.display().to_string());
+    let mut fixed = vec![];
+    for e in local_bin() {
+        let Some((real, text)) = script_text(&e) else {
+            continue;
+        };
+        if real.starts_with(home())
+            && text.contains(&old)
+            && std::fs::write(&real, text.replace(&old, &new)).is_ok()
+        {
+            fixed.push(e);
+        }
+    }
+    fixed
 }
