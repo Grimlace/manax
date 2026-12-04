@@ -5,6 +5,7 @@ mod diff;
 mod files;
 mod flake;
 mod flatpak;
+mod itself;
 mod ops;
 mod progress;
 mod scan;

@@ -43,7 +43,11 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
   and exits with an error instead of asking. Rerun with an exact choice:
   - flatpak: the full app id (`mx fk add org.vinegarhq.Sober`)
   - flake with several packages: `mx flake add <thing> --package <attr>` (repeatable)
-  - repo without a flake: `mx flake add <thing> --yes` (accepts nixpkgs / the AppImage release)
+  - repo without a flake: `mx flake add <thing> --yes` (accepts nixpkgs / the AppImage
+    release, else writes a starter package; without `--yes` nothing is written)
+  - **always pass `-p <profile>`** for new apps: without a terminal manax can't ask and
+    adds the app with no profile. A `-p` that doesn't exist yet is created.
+  - `mx remove manax` only runs in a terminal; tell the user to run it.
 - **sudo.** App-profile changes need no sudo. System changes (see "goes into") stop at
   the sudo prompt, which an agent can't answer. For those, use `mx -n <command>` (edits
   and stages the config, applies nothing), then ask the user to run `mx rebuild`.
@@ -68,6 +72,8 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
 | install an app already in the catalog | `mx install <app>` |
 | uninstall but remember it | `mx uninstall <app>` |
 | uninstall and forget it (also non-nix things) | `mx remove <app>` |
+| what version of manax, where it comes from | `mx info manax` |
+| stop using manax (keeps or removes the apps) | `mx remove manax` (user runs it) |
 | move an app to another group | `mx mv <app> <profile>` (never installs/uninstalls) |
 | turn a group on/off | `mx enable <profile>` / `mx disable <profile> [--keep a,b]` |
 | apply hand edits to the config | `mx rebuild` (`apps` = app profile only, `build` = just check) |
@@ -75,7 +81,8 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
 | revert the last manax change | `mx undo` |
 | try something without installing | `mx try <app>` |
 
-Profiles: `mx list` shows them; use an existing one that fits. `-p <new>` creates one.
+Profiles: `mx list` shows them; use an existing one that fits. `-p <new>` creates one
+(in a terminal manax asks first).
 
 ## Output
 

@@ -489,6 +489,12 @@ pub fn pick(
     }
 }
 
+/// Is there someone to ask (stdin is a terminal)?
+pub fn interactive() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+}
+
 /// y/N question; no terminal = no.
 pub fn confirm(question: &str, default_yes: bool) -> bool {
     use std::io::{BufRead, IsTerminal, Write};

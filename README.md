@@ -52,7 +52,9 @@ manax gives a NixOS flake a package-manager feel without giving up declarative c
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # manax:begin input
     manax = { url = "github:Grimlace/manax"; inputs.nixpkgs.follows = "nixpkgs"; };
+    # manax:end input
     nix-flatpak.url = "github:gmodena/nix-flatpak";   # only if you want flatpaks
     # manax:inputs   <- keep this line: `mx flake add` puts new inputs below it
   };
@@ -65,16 +67,19 @@ manax gives a NixOS flake a package-manager feel without giving up declarative c
         modules = [
           ./hosts/${name}
           nix-flatpak.nixosModules.nix-flatpak
+          # manax:begin module
           (manax.lib.module {
             catalog = ./packages/catalog.toml;
             host = ./hosts/${name}/packages.toml;
             inherit inputs;
           })
+          # manax:end module
         ];
       };
     in rec {
       nixosConfigurations = nixpkgs.lib.genAttrs hosts mkHost;
 
+      # manax:begin output
       # the user profile with ordinary apps, which manax builds without sudo
       manaxApps = nixpkgs.lib.genAttrs hosts (name: manax.lib.appsEnv {
         inherit (nixosConfigurations.${name}) pkgs;
@@ -82,9 +87,13 @@ manax gives a NixOS flake a package-manager feel without giving up declarative c
         host = ./hosts/${name}/packages.toml;
         inherit inputs;
       });
+      # manax:end output
     };
 }
 ```
+
+The `# manax:begin/end` comment lines mark manax's three parts so `mx remove manax` can
+take it out again cleanly (see [Removing manax](#removing-manax)).
 
 ### 2. Create a profile and do the first rebuild
 
@@ -129,12 +138,21 @@ mx add wine --attr wineWow64Packages.staging -p gaming # attr differs from the n
 | You give | manax does |
 |---|---|
 | `github:o/r`, `https://github.com/o/r`, any flake URL | adds a flake input (following your nixpkgs) and the app; asks which package if there are several |
-| a GitHub repo **without** `flake.nix` | offers nixpkgs, then an AppImage from its latest release, else writes a starter `packages/custom/<name>.nix` to fill in |
+| a GitHub repo **without** `flake.nix` | offers nixpkgs, then an AppImage from its latest release, then a starter `packages/custom/<name>.nix` to fill in |
 | `./file.nix` | copies it to `packages/custom/` (`{ stdenv, fetchurl, ... }:` callPackage style, or `{ pkgs, lib, inputs, ... }:`) |
 | `./dir` with a `flake.nix` | copies it to `flakes/<name>/` and adds it as a path input |
 
 When a name matches several things, manax shows a numbered list and asks (several
-numbers, `a` for all, Enter to cancel).
+numbers, `a` for all, Enter to cancel). It also asks instead of assuming when:
+
+- a new app has no `-p`: which profile (or none)
+- `-p` names a profile that doesn't exist yet: create it?
+- a repo has no flake, nixpkgs entry or AppImage: write a starter package? (`--yes` = yes)
+- a release has several AppImages: which one
+- you remove the last app of a flake input: drop the input from flake.nix too?
+
+Without a terminal (scripts, agents) it never waits: no profile, new profiles are
+created, nothing is written without `--yes`, inputs stay.
 
 ### Remove
 
@@ -236,6 +254,22 @@ mx ap ls                           # what's there
 mx ap keep some-app <url> -p tools # make it declarative (downloaded again on a new install)
 mx ap remove some-app
 ```
+
+## Removing manax
+
+manax is an app like the others: `mx info manax` shows its version and the commit your
+flake locks, `mx update manax` updates it, and `mx remove manax` takes it out. It asks
+what to do with the apps it manages:
+
+- **keep them**: each host gets `hosts/<host>/apps.nix`, a plain NixOS module with
+  `environment.systemPackages`, the NixOS options (`programs.steam.enable = true;`) and
+  flatpaks. Your machine keeps every app, now as system packages.
+- **remove them too**: they're uninstalled with manax.
+
+Either way it removes the marked blocks from flake.nix, moves the TOML files to
+`packages/manax.old/`, rebuilds, commits, then deletes the app profile and the skill
+links. One commit: `git revert` it and rebuild to bring manax back. AppImages in
+`~/AppImages` stay.
 
 ## Coding agents
 

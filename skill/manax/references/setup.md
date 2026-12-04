@@ -9,7 +9,9 @@ module, and one extra flake output. The commands then edit that repo.
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+    # manax:begin input
     manax = { url = "github:Grimlace/manax"; inputs.nixpkgs.follows = "nixpkgs"; };
+    # manax:end input
     nix-flatpak.url = "github:gmodena/nix-flatpak";   # only needed for flatpak apps
     # manax:inputs   <- `mx flake add` / `mx add --flake` insert new inputs after this line
   };
@@ -22,16 +24,19 @@ module, and one extra flake output. The commands then edit that repo.
         modules = [
           ./hosts/${name}
           nix-flatpak.nixosModules.nix-flatpak
+          # manax:begin module
           (manax.lib.module {
             catalog = ./packages/catalog.toml;
             host = ./hosts/${name}/packages.toml;
             inherit inputs;
           })
+          # manax:end module
         ];
       };
     in rec {
       nixosConfigurations = nixpkgs.lib.genAttrs hosts mkHost;
 
+      # manax:begin output
       # the app profile manax builds without sudo
       manaxApps = nixpkgs.lib.genAttrs hosts (name: manax.lib.appsEnv {
         inherit (nixosConfigurations.${name}) pkgs;
@@ -39,12 +44,15 @@ module, and one extra flake output. The commands then edit that repo.
         host = ./hosts/${name}/packages.toml;
         inherit inputs;
       });
+      # manax:end output
     };
 }
 ```
 
 The `# manax:inputs` comment line is required inside `inputs = { ... }`. Without it
-manax can't add flake inputs.
+manax can't add flake inputs. The `# manax:begin <part>` / `# manax:end <part>` lines
+(input, module, output) let `mx remove manax` cut manax out again; it refuses without
+them.
 
 ## 2. The two TOML files
 

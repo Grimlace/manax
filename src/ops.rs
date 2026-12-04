@@ -276,7 +276,7 @@ fn session_check(profile: &Path) {
     ));
 }
 
-fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
+pub(crate) fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
     let verb = match mode {
         Mode::Switch | Mode::Apps => "switch",
         Mode::Boot => "boot",
@@ -364,6 +364,13 @@ pub fn list(ctx: &Ctx, profile: Option<String>, installed: bool) -> Result<()> {
         None => {
             let strays = scan::strays(&s.cat, &s.host, &running);
             ui::overview(&s.cat, &s.host, &running, &strays, installed);
+            println!(
+                " {}",
+                dim(&format!(
+                    "manax {} · mx info manax",
+                    crate::itself::version(ctx)
+                ))
+            );
         }
         Some("none" | "no-profile") => {
             let apps = s.cat.unprofiled();
@@ -408,6 +415,10 @@ pub fn list(ctx: &Ctx, profile: Option<String>, installed: bool) -> Result<()> {
 
 pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
     let s = Session::open(ctx)?;
+    if app == crate::itself::NAME && !s.cat.has_app(app) {
+        crate::itself::info(ctx);
+        return Ok(());
+    }
     let running = Running::load();
     if !s.cat.has_app(app) {
         let strays = scan::strays(&s.cat, &s.host, &running);
@@ -613,9 +624,10 @@ pub fn names(ctx: &Ctx, apps: bool) -> Result<()> {
 
 // ---------- changes ----------
 
-pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
+pub fn add(ctx: &Ctx, mut a: AddArgs) -> Result<()> {
     let mut s = Session::open(ctx)?;
-    let app = a.app.as_str();
+    let app_name = a.app.clone();
+    let app = app_name.as_str();
     let exists = s.cat.has_app(app);
     let has_source_flag = a.attr.is_some()
         || a.flake.is_some()
@@ -705,12 +717,11 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
         }
     }
 
-    if let Some(p) = &a.profile
-        && !s.cat.has_profile(p)
-    {
-        s.cat.add_profile(p, None)?;
-        s.host.add("profiles", p);
-        note(&format!("new profile '{p}' (on)"));
+    if !exists && a.profile.is_none() {
+        a.profile = choose_profile(&s.cat, app)?;
+    }
+    if let Some(p) = a.profile.clone() {
+        ensure_profile(&mut s, &p)?;
     }
     if !exists || a.profile.is_some() {
         s.cat.set_profile(app, a.profile.as_deref())?;
@@ -751,14 +762,15 @@ pub fn add_specs(
             );
         }
     }
-    prep(&mut s)?;
-    if let Some(p) = &profile
-        && !s.cat.has_profile(p)
-    {
-        s.cat.add_profile(p, None)?;
-        s.host.add("profiles", p);
-        note(&format!("new profile '{p}' (on)"));
+    let mut profile = profile;
+    if profile.is_none() {
+        let names: Vec<&str> = items.iter().map(|(a, _)| a.as_str()).collect();
+        profile = choose_profile(&s.cat, &names.join(", "))?;
     }
+    if let Some(p) = profile.clone() {
+        ensure_profile(&mut s, &p)?;
+    }
+    prep(&mut s)?;
     for (app, spec) in &items {
         s.cat.set_profile(app, profile.as_deref())?;
         s.cat.set_spec(app, spec);
@@ -834,6 +846,9 @@ pub fn install(ctx: &Ctx, apps: &[String]) -> Result<()> {
 
 /// `mx uninstall`: off this machine, still in the catalog to install again later.
 pub fn uninstall(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    if is_self(apps)? {
+        return crate::itself::remove(ctx);
+    }
     let mut s = Session::open(ctx)?;
     let mut outside = vec![];
     for app in apps {
@@ -861,6 +876,9 @@ pub fn uninstall(ctx: &Ctx, apps: &[String]) -> Result<()> {
 /// `mx remove`: uninstall and drop from the catalog. Works on anything `mx list` shows:
 /// catalog apps, AppImages, flatpaks and `nix profile` installs made by hand, loose binaries.
 pub fn remove(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    if is_self(apps)? {
+        return crate::itself::remove(ctx);
+    }
     let mut s = Session::open(ctx)?;
     let mut outside = vec![];
     for app in apps {
@@ -873,10 +891,27 @@ pub fn remove(ctx: &Ctx, apps: &[String]) -> Result<()> {
         s.cat.forget(app);
         s.msg(format!("remove {app}"));
         if spec.source == "flake" {
-            note(&format!(
-                "the flake input '{}' stays in flake.nix (mx flake ls)",
-                spec.input.as_deref().unwrap_or(app)
-            ));
+            let input = spec.input.clone().unwrap_or_else(|| app.clone());
+            let used = s.cat.all_apps().iter().any(|a| {
+                let o = s.cat.spec(a);
+                o.source == "flake" && o.input.as_deref().unwrap_or(a) == input
+            });
+            if used {
+                note(&format!(
+                    "the flake input '{input}' stays: other apps use it"
+                ));
+            } else if ui::confirm(
+                &format!(
+                    "nothing else uses the flake input '{input}'. Remove it from flake.nix too?"
+                ),
+                false,
+            ) {
+                remove_flake_input(&mut s, &input)?;
+            } else {
+                note(&format!(
+                    "the flake input '{input}' stays in flake.nix (mx flake ls)"
+                ));
+            }
         }
     }
     for app in &outside {
@@ -886,6 +921,96 @@ pub fn remove(ctx: &Ctx, apps: &[String]) -> Result<()> {
         return Ok(());
     }
     s.finish()
+}
+
+/// `mx remove manax`: only on its own (unless the catalog has an app of that name).
+fn is_self(apps: &[String]) -> Result<bool> {
+    if !apps.iter().any(|a| a == crate::itself::NAME) {
+        return Ok(false);
+    }
+    if apps.len() > 1 {
+        bail!("remove manax on its own: mx remove manax");
+    }
+    Ok(true)
+}
+
+/// Delete a one-line flake input (`name.url = ...;` or `name = { ... };`) and relock.
+fn remove_flake_input(s: &mut Session, name: &str) -> Result<()> {
+    let path = s.ctx.repo.join("flake.nix");
+    let text = std::fs::read_to_string(&path)?;
+    let mut lines: Vec<&str> = text.lines().collect();
+    let Some(i) = lines.iter().position(|l| {
+        let t = l.trim_start();
+        t.starts_with(&format!("{name}.url")) || t.starts_with(&format!("{name} = {{"))
+    }) else {
+        note(&format!(
+            "couldn't find the input '{name}' in flake.nix; leaving it"
+        ));
+        return Ok(());
+    };
+    let l = lines[i].trim_end();
+    if !l.ends_with(';') || l.matches('{').count() != l.matches('}').count() {
+        note(&format!(
+            "the input '{name}' spans several lines in flake.nix; remove it by hand"
+        ));
+        return Ok(());
+    }
+    lines.remove(i);
+    s.touch(path.clone());
+    s.touch(s.ctx.repo.join("flake.lock"));
+    std::fs::write(&path, lines.join("\n") + "\n")?;
+    step(&format!("dropping flake input {name}"));
+    if let Err(e) = run(nix().args(["flake", "lock"]).arg(&s.ctx.repo)) {
+        s.restore();
+        return Err(e);
+    }
+    s.msg(format!("drop input {name}"));
+    Ok(())
+}
+
+/// The profile for a new app: asked when not given (no terminal: none).
+fn choose_profile(cat: &Catalog, app: &str) -> Result<Option<String>> {
+    let profiles = cat.profiles();
+    if profiles.is_empty() || !ui::interactive() {
+        return Ok(None);
+    }
+    let mut rows: Vec<Vec<String>> = profiles
+        .iter()
+        .map(|p| vec![p.clone(), cat.description(p).unwrap_or_default()])
+        .collect();
+    rows.push(vec![
+        "(none)".into(),
+        "no profile; group it later with mx mv".into(),
+    ]);
+    let i = ui::pick(
+        &format!("which profile for {app}?"),
+        &["profile", ""],
+        &rows,
+        false,
+    )?[0];
+    Ok(profiles.get(i).cloned())
+}
+
+/// A profile named with -p that doesn't exist yet: ask before creating it (no terminal: create).
+fn ensure_profile(s: &mut Session, p: &str) -> Result<()> {
+    if s.cat.has_profile(p) {
+        return Ok(());
+    }
+    if ui::interactive()
+        && !ui::confirm(
+            &format!(
+                "there's no profile '{p}' (have: {}). Create it?",
+                s.cat.profiles().join(", ")
+            ),
+            true,
+        )
+    {
+        bail!("cancelled");
+    }
+    s.cat.add_profile(p, None)?;
+    s.host.add("profiles", p);
+    note(&format!("new profile '{p}' (on)"));
+    Ok(())
 }
 
 /// Remove something installed outside the config, wherever it lives.

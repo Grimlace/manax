@@ -301,14 +301,37 @@ fn no_flake(
             .filter_map(|a| a["browser_download_url"].as_str())
             .filter(|u| u.to_lowercase().ends_with(".appimage"))
             .collect();
-        let best = assets
+        // this machine's build first; several left -> ask which
+        let arch: Vec<&str> = assets
             .iter()
-            .find(|u| u.contains("x86_64") || u.contains("amd64"))
-            .or(assets.first());
+            .copied()
+            .filter(|u| {
+                let l = u.to_lowercase();
+                l.contains("x86_64") || l.contains("amd64") || l.contains("x64")
+            })
+            .collect();
+        let candidates = if arch.is_empty() {
+            assets.clone()
+        } else {
+            arch
+        };
+        let best = if candidates.len() > 1 && !yes && ui::interactive() {
+            let rows: Vec<Vec<String>> = candidates
+                .iter()
+                .map(|u| vec![u.rsplit('/').next().unwrap_or(u).to_string()])
+                .collect();
+            let i = ui::pick("which AppImage?", &["file"], &rows, false)?[0];
+            Some(candidates[i])
+        } else {
+            candidates.first().copied()
+        };
         if let Some(url) = best
             && (yes
                 || ui::confirm(
-                    &format!("its latest release ({tag}) has an AppImage; use that?"),
+                    &format!(
+                        "its latest release ({tag}) has an AppImage ({}); use that?",
+                        url.rsplit('/').next().unwrap_or(url)
+                    ),
                     true,
                 ))
         {
@@ -334,6 +357,18 @@ fn no_flake(
             "  src = fetchgit {{\n    url = \"{r}\";\n    rev = \"main\";\n    hash = lib.fakeHash;\n  }};"
         ),
     };
+    let rel = ctx.rel(&file).display().to_string();
+    // without a terminal (and without --yes) nothing is written: just say how
+    if !(yes
+        || ui::confirm(
+            &format!(
+                "no nixpkgs entry or AppImage either. Write a starter package to fill in ({rel})?"
+            ),
+            false,
+        ))
+    {
+        bail!("nothing added. To package it yourself: mx flake add {r} --yes  (writes {rel})");
+    }
     std::fs::create_dir_all(file.parent().unwrap())?;
     std::fs::write(
         &file,
