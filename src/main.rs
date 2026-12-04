@@ -32,8 +32,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Mv { app, profile } => ops::mv(&ctx, &app, &profile),
         Cmd::Enable { profiles } => ops::enable(&ctx, &profiles, true, &[]),
         Cmd::Disable { profiles, keep } => ops::enable(&ctx, &profiles, false, &keep),
-        Cmd::Profile { cmd: ProfileCmd::Add { name, description } } => ops::profile_add(&ctx, &name, description.as_deref()),
-        Cmd::Profile { cmd: ProfileCmd::Rm { name } } => ops::profile_rm(&ctx, &name),
+        Cmd::Profile {
+            cmd: ProfileCmd::Add { name, description },
+        } => ops::profile_add(&ctx, &name, description.as_deref()),
+        Cmd::Profile {
+            cmd: ProfileCmd::Rm { name },
+        } => ops::profile_rm(&ctx, &name),
         Cmd::Info { app } => ops::info(&ctx, &app),
         Cmd::Search { query } => ops::search(&ctx, &query),
         Cmd::Try { apps } => ops::try_apps(&ctx, &apps),
@@ -55,10 +59,18 @@ fn completions(shell: CompShell) -> String {
     let mut cmd = Cli::command();
     let mut buf = Vec::new();
     match shell {
-        CompShell::Bash => clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, "pkg", &mut buf),
-        CompShell::Fish => clap_complete::generate(clap_complete::Shell::Fish, &mut cmd, "pkg", &mut buf),
-        CompShell::Zsh => clap_complete::generate(clap_complete::Shell::Zsh, &mut cmd, "pkg", &mut buf),
-        CompShell::Nushell => clap_complete::generate(clap_complete_nushell::Nushell, &mut cmd, "pkg", &mut buf),
+        CompShell::Bash => {
+            clap_complete::generate(clap_complete::Shell::Bash, &mut cmd, "pkg", &mut buf)
+        }
+        CompShell::Fish => {
+            clap_complete::generate(clap_complete::Shell::Fish, &mut cmd, "pkg", &mut buf)
+        }
+        CompShell::Zsh => {
+            clap_complete::generate(clap_complete::Shell::Zsh, &mut cmd, "pkg", &mut buf)
+        }
+        CompShell::Nushell => {
+            clap_complete::generate(clap_complete_nushell::Nushell, &mut cmd, "pkg", &mut buf)
+        }
     }
     let mut out = String::from_utf8(buf).unwrap_or_default();
     match shell {
@@ -115,7 +127,10 @@ fn nushell_dynamic(script: &str) -> String {
         if let Some(c) = completer {
             for arg in ["apps", "app", "profiles", "profile", "names"] {
                 for (pat, rep) in [
-                    (format!("...{arg}: string"), format!("...{arg}: string@\"{c}\"")),
+                    (
+                        format!("...{arg}: string"),
+                        format!("...{arg}: string@\"{c}\""),
+                    ),
                     (format!("{arg}: string"), format!("{arg}: string@\"{c}\"")),
                     (format!("{arg}?: string"), format!("{arg}?: string@\"{c}\"")),
                 ] {
@@ -125,7 +140,10 @@ fn nushell_dynamic(script: &str) -> String {
                 }
             }
             // `pkg mv <app> <profile>`: the second argument is a profile
-            if current == "mv" && l.trim_start().starts_with("profile: string@\"nu-complete pkg apps\"") {
+            if current == "mv"
+                && l.trim_start()
+                    .starts_with("profile: string@\"nu-complete pkg apps\"")
+            {
                 l = l.replace("nu-complete pkg apps", "nu-complete pkg profiles");
             }
         }

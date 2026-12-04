@@ -2,7 +2,9 @@
 use crate::files::{Catalog, HostCfg};
 use crate::scan::Stray;
 use crate::sys::{self, Running};
-use comfy_table::{Attribute, Cell, Color, ContentArrangement, Table, presets::UTF8_FULL_CONDENSED};
+use comfy_table::{
+    Attribute, Cell, Color, ContentArrangement, Table, presets::UTF8_FULL_CONDENSED,
+};
 use std::io::IsTerminal;
 use std::sync::OnceLock;
 
@@ -12,7 +14,11 @@ fn color_on() -> bool {
 }
 
 fn paint(code: &str, s: &str) -> String {
-    if color_on() { format!("\x1b[{code}m{s}\x1b[0m") } else { s.to_string() }
+    if color_on() {
+        format!("\x1b[{code}m{s}\x1b[0m")
+    } else {
+        s.to_string()
+    }
 }
 pub fn bold(s: &str) -> String {
     paint("1", s)
@@ -56,7 +62,11 @@ impl Status {
     pub fn of(cat: &Catalog, host: &HostCfg, running: &Running, app: &str) -> Status {
         let wanted = host.wants(cat, app);
         if !running.known {
-            return if wanted { Status::Installed } else { Status::NotInstalled };
+            return if wanted {
+                Status::Installed
+            } else {
+                Status::NotInstalled
+            };
         }
         match (wanted, running.has(app)) {
             (true, true) => Status::Installed,
@@ -86,13 +96,22 @@ impl Status {
 }
 
 fn width() -> usize {
-    terminal_size::terminal_size().map(|(w, _)| w.0 as usize).unwrap_or(100).clamp(40, 160)
+    terminal_size::terminal_size()
+        .map(|(w, _)| w.0 as usize)
+        .unwrap_or(100)
+        .clamp(40, 160)
 }
 
 const MAX_LINES: usize = 3;
 
 /// `pkg list`: every profile with its apps, each marked installed or not.
-pub fn overview(cat: &Catalog, host: &HostCfg, running: &Running, strays: &[Stray], only_installed: bool) {
+pub fn overview(
+    cat: &Catalog,
+    host: &HostCfg,
+    running: &Running,
+    strays: &[Stray],
+    only_installed: bool,
+) {
     let w = width();
     type Group = (String, Option<bool>, Option<String>, Vec<String>);
     let mut groups: Vec<Group> = cat
@@ -105,7 +124,12 @@ pub fn overview(cat: &Catalog, host: &HostCfg, running: &Running, strays: &[Stra
             (p, Some(on), desc, apps)
         })
         .collect();
-    groups.push(("no-profile".into(), None, Some("in the catalog but not in a profile".into()), cat.unprofiled()));
+    groups.push((
+        "no-profile".into(),
+        None,
+        Some("apps not in any profile".into()),
+        cat.unprofiled(),
+    ));
 
     for (name, on, desc, apps) in &groups {
         let items: Vec<(Status, &String)> = apps
@@ -114,7 +138,11 @@ pub fn overview(cat: &Catalog, host: &HostCfg, running: &Running, strays: &[Stra
             .filter(|(s, _)| !only_installed || s.installed())
             .collect();
         let is_noprof = on.is_none();
-        let empty = if is_noprof { items.is_empty() && strays.is_empty() } else { only_installed && items.is_empty() };
+        let empty = if is_noprof {
+            items.is_empty() && strays.is_empty()
+        } else {
+            only_installed && items.is_empty()
+        };
         if empty {
             continue;
         }
@@ -124,26 +152,49 @@ pub fn overview(cat: &Catalog, host: &HostCfg, running: &Running, strays: &[Stra
             Some(false) => dim("off"),
             None => yellow("⚠  "),
         };
-        let count = if is_noprof { format!("{}", items.len() + strays.len()) } else { format!("{n_inst}/{}", apps.len()) };
+        let count = if is_noprof {
+            format!("{}", items.len() + strays.len())
+        } else {
+            format!("{n_inst}/{}", apps.len())
+        };
         let title = bold(&format!("{name:<12}"));
         let desc = dim(desc.as_deref().unwrap_or(""));
         println!(" {title} {state} {count:>5}  {desc}");
 
-        let mut cells: Vec<(usize, String)> =
-            items.iter().map(|(s, a)| (a.chars().count() + 2, format!("{} {a}", s.icon()))).collect();
+        let mut cells: Vec<(usize, String)> = items
+            .iter()
+            .map(|(s, a)| (a.chars().count() + 2, format!("{} {a}", s.icon())))
+            .collect();
         if is_noprof {
             for s in strays {
-                cells.push((s.name.chars().count() + 2, format!("{} {}", yellow("⚠"), s.name)));
+                cells.push((
+                    s.name.chars().count() + 2,
+                    format!("{} {}", yellow("⚠"), s.name),
+                ));
             }
         }
         print_wrapped(&cells, w, name);
         if is_noprof && !strays.is_empty() {
-            println!("   {}", dim("⚠ = installed outside pkg; `pkg list none` for details, `pkg add <app> -p <profile>` to adopt"));
+            println!(
+                "   {}",
+                dim(
+                    "⚠ = installed outside pkg; `pkg list none` for details, `pkg add <app> -p <profile>` to adopt"
+                )
+            );
         }
         println!();
     }
-    let pending = if running.known { "  ↑ installs on rebuild  ↓ removed on rebuild" } else { "" };
-    println!(" {}", dim(&format!("● installed  ✗ not installed{pending}   ·  pkg list <profile> for details")));
+    let pending = if running.known {
+        "  ↑ installs on rebuild  ↓ removed on rebuild"
+    } else {
+        ""
+    };
+    println!(
+        " {}",
+        dim(&format!(
+            "● installed  ✗ not installed{pending}   ·  pkg list <profile> for details"
+        ))
+    );
 }
 
 fn print_wrapped(cells: &[(usize, String)], width: usize, profile: &str) {
@@ -181,8 +232,17 @@ fn print_wrapped(cells: &[(usize, String)], width: usize, profile: &str) {
 }
 
 /// `pkg list <profile>`: one row per app.
-pub fn profile_table(cat: &Catalog, host: &HostCfg, running: &Running, apps: &[String], only_installed: bool) {
-    let paths: Vec<String> = apps.iter().filter_map(|a| running.apps.get(a)?.path.clone()).collect();
+pub fn profile_table(
+    cat: &Catalog,
+    host: &HostCfg,
+    running: &Running,
+    apps: &[String],
+    only_installed: bool,
+) {
+    let paths: Vec<String> = apps
+        .iter()
+        .filter_map(|a| running.apps.get(a)?.path.clone())
+        .collect();
     let sizes = sys::closure_sizes(&paths);
 
     let mut t = new_table(&["", "app", "source", "from", "version", "size"]);
@@ -193,7 +253,10 @@ pub fn profile_table(cat: &Catalog, host: &HostCfg, running: &Running, apps: &[S
         }
         let spec = cat.spec(a);
         let run = running.apps.get(a);
-        let version = run.and_then(|r| r.version.clone()).filter(|v| !v.is_empty()).unwrap_or_else(|| "—".into());
+        let version = run
+            .and_then(|r| r.version.clone())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "—".into());
         let size = run
             .and_then(|r| r.path.as_ref())
             .and_then(|p| sizes.get(p))
@@ -209,7 +272,10 @@ pub fn profile_table(cat: &Catalog, host: &HostCfg, running: &Running, apps: &[S
         ]);
     }
     println!("{t}");
-    println!(" {}", dim("size = app plus everything it needs (shared with other apps)"));
+    println!(
+        " {}",
+        dim("size = app plus everything it needs (shared with other apps)")
+    );
 }
 
 pub fn status_cell(st: Status) -> Cell {
@@ -237,7 +303,10 @@ pub fn strays_table(strays: &[Stray]) {
         ]);
     }
     println!("{t}");
-    println!(" {}", dim("adopt one: pkg add <app> -p <profile>   ·   hide it: pkg ignore <name>"));
+    println!(
+        " {}",
+        dim("adopt one: pkg add <app> -p <profile>   ·   hide it: pkg ignore <name>")
+    );
 }
 
 pub fn new_table(header: &[&str]) -> Table {
@@ -246,7 +315,18 @@ pub fn new_table(header: &[&str]) -> Table {
         .apply_modifier(comfy_table::modifiers::UTF8_ROUND_CORNERS)
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_width(width() as u16)
-        .set_header(header.iter().map(|h| Cell::new(h).add_attribute(Attribute::Bold)));
+        .set_header(
+            header
+                .iter()
+                .map(|h| Cell::new(h).add_attribute(Attribute::Bold)),
+        );
+    // Short columns keep their width; only the last one wraps.
+    let n = header.len();
+    for (i, col) in t.column_iter_mut().enumerate() {
+        if i + 1 < n {
+            col.set_constraint(comfy_table::ColumnConstraint::ContentWidth);
+        }
+    }
     if !color_on() {
         t.force_no_tty();
     }

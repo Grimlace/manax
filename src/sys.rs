@@ -18,9 +18,15 @@ pub fn run(cmd: &mut Command) -> Result<()> {
 /// Run quietly and return stdout; stderr is included in the error.
 pub fn capture(cmd: &mut Command) -> Result<String> {
     let name = cmd.get_program().to_string_lossy().into_owned();
-    let out = cmd.stdin(Stdio::null()).output().with_context(|| format!("running {name}"))?;
+    let out = cmd
+        .stdin(Stdio::null())
+        .output()
+        .with_context(|| format!("running {name}"))?;
     if !out.status.success() {
-        bail!("{name} failed: {}", String::from_utf8_lossy(&out.stderr).trim());
+        bail!(
+            "{name} failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -65,7 +71,8 @@ pub struct RunApp {
 
 impl Running {
     pub fn load() -> Running {
-        match std::fs::read_to_string("/etc/pkg/state.json") {
+        let path = std::env::var("PKG_STATE").unwrap_or_else(|_| "/etc/pkg/state.json".into());
+        match std::fs::read_to_string(path) {
             Ok(text) => match serde_json::from_str::<Running>(&text) {
                 Ok(mut r) => {
                     r.known = true;
@@ -88,10 +95,16 @@ pub fn closure_sizes(paths: &[String]) -> HashMap<String, u64> {
     if paths.is_empty() {
         return sizes;
     }
-    let Ok(out) = capture(nix().args(["path-info", "-S", "--json", "--json-format", "2"]).args(paths)) else {
+    let Ok(out) = capture(
+        nix()
+            .args(["path-info", "-S", "--json", "--json-format", "2"])
+            .args(paths),
+    ) else {
         return sizes;
     };
-    let Ok(json) = serde_json::from_str::<serde_json::Value>(&out) else { return sizes };
+    let Ok(json) = serde_json::from_str::<serde_json::Value>(&out) else {
+        return sizes;
+    };
     // format 2: {"info": {"<hash>-<name>": {...}}}; older: {"/nix/store/...": {...}}
     let map = json.get("info").unwrap_or(&json);
     if let Some(obj) = map.as_object() {
@@ -113,9 +126,14 @@ pub fn human_size(bytes: u64) -> String {
         v /= 1000.0;
         i += 1;
     }
-    if i == 0 { format!("{bytes} B") } else if v < 10.0 { format!("{v:.1} {}", units[i]) } else { format!("{v:.0} {}", units[i]) }
+    if i == 0 {
+        format!("{bytes} B")
+    } else if v < 10.0 {
+        format!("{v:.1} {}", units[i])
+    } else {
+        format!("{v:.0} {}", units[i])
+    }
 }
-
 
 /// "nautilus-49.1" -> "nautilus", "obs-studio-32.0.1" -> "obs-studio"
 pub fn pname_of_store_name(name: &str) -> String {

@@ -15,10 +15,15 @@ impl TomlFile {
     fn load(path: PathBuf, template: &str) -> Result<Self> {
         let original = std::fs::read_to_string(&path).ok();
         let text = original.clone().unwrap_or_else(|| template.to_string());
-        let doc = text.parse::<DocumentMut>().with_context(|| format!("parsing {}", path.display()))?;
-        Ok(TomlFile { path, doc, original })
+        let doc = text
+            .parse::<DocumentMut>()
+            .with_context(|| format!("parsing {}", path.display()))?;
+        Ok(TomlFile {
+            path,
+            doc,
+            original,
+        })
     }
-
 
     pub fn changed(&self) -> bool {
         self.original.as_deref() != Some(&self.doc.to_string())
@@ -31,7 +36,8 @@ impl TomlFile {
         if let Some(dir) = self.path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        std::fs::write(&self.path, self.doc.to_string()).with_context(|| format!("writing {}", self.path.display()))?;
+        std::fs::write(&self.path, self.doc.to_string())
+            .with_context(|| format!("writing {}", self.path.display()))?;
         Ok(true)
     }
 
@@ -51,7 +57,11 @@ impl TomlFile {
 
 pub fn str_array(item: Option<&Item>) -> Vec<String> {
     item.and_then(|i| i.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -71,7 +81,12 @@ fn push_unique(t: &mut Table, key: &str, s: &str) -> bool {
     }
     arr.push(s);
     let multiline = arr.trailing().as_str().is_some_and(|x| x.contains('\n'))
-        || arr.iter().any(|v| v.decor().prefix().and_then(|p| p.as_str()).is_some_and(|p| p.contains('\n')));
+        || arr.iter().any(|v| {
+            v.decor()
+                .prefix()
+                .and_then(|p| p.as_str())
+                .is_some_and(|p| p.contains('\n'))
+        });
     if multiline || arr.len() > 6 {
         for v in arr.iter_mut() {
             v.decor_mut().set_prefix("\n  ");
@@ -84,9 +99,21 @@ fn push_unique(t: &mut Table, key: &str, s: &str) -> bool {
 }
 
 fn remove_value(t: &mut Table, key: &str, s: &str) -> bool {
-    let Some(arr) = t.get_mut(key).and_then(|i| i.as_array_mut()) else { return false };
+    let Some(arr) = t.get_mut(key).and_then(|i| i.as_array_mut()) else {
+        return false;
+    };
     let before = arr.len();
     arr.retain(|v| v.as_str() != Some(s));
+    // On one-line arrays, keep `["a", "b"]` spacing when the first item goes away.
+    if let Some(first) = arr.get_mut(0)
+        && first
+            .decor()
+            .prefix()
+            .and_then(|p| p.as_str())
+            .is_some_and(|p| !p.contains('\n'))
+    {
+        first.decor_mut().set_prefix("");
+    }
     before != arr.len()
 }
 
@@ -123,7 +150,10 @@ pub struct Spec {
 
 impl Spec {
     pub fn nixpkgs() -> Self {
-        Spec { source: "nixpkgs".into(), ..Default::default() }
+        Spec {
+            source: "nixpkgs".into(),
+            ..Default::default()
+        }
     }
 
     /// One-line description of where the app comes from.
@@ -190,7 +220,9 @@ impl Catalog {
     }
 
     pub fn profiles(&self) -> Vec<String> {
-        self.section("profiles").map(|t| t.iter().map(|(k, _)| k.to_string()).collect()).unwrap_or_default()
+        self.section("profiles")
+            .map(|t| t.iter().map(|(k, _)| k.to_string()).collect())
+            .unwrap_or_default()
     }
 
     pub fn has_profile(&self, p: &str) -> bool {
@@ -198,25 +230,44 @@ impl Catalog {
     }
 
     pub fn description(&self, p: &str) -> Option<String> {
-        self.section("profiles")?.get(p)?.get("description")?.as_str().map(String::from)
+        self.section("profiles")?
+            .get(p)?
+            .get("description")?
+            .as_str()
+            .map(String::from)
     }
 
     pub fn profile_apps(&self, p: &str) -> Vec<String> {
-        str_array(self.section("profiles").and_then(|t| t.get(p)).and_then(|t| t.get("apps")))
+        str_array(
+            self.section("profiles")
+                .and_then(|t| t.get(p))
+                .and_then(|t| t.get("apps")),
+        )
     }
 
     pub fn profile_of(&self, app: &str) -> Option<String> {
-        self.profiles().into_iter().find(|p| self.profile_apps(p).iter().any(|a| a == app))
+        self.profiles()
+            .into_iter()
+            .find(|p| self.profile_apps(p).iter().any(|a| a == app))
     }
 
     /// Apps with an [apps.<name>] entry but in no profile.
     pub fn unprofiled(&self) -> Vec<String> {
-        let Some(apps) = self.section("apps") else { return vec![] };
-        apps.iter().map(|(k, _)| k.to_string()).filter(|a| self.profile_of(a).is_none()).collect()
+        let Some(apps) = self.section("apps") else {
+            return vec![];
+        };
+        apps.iter()
+            .map(|(k, _)| k.to_string())
+            .filter(|a| self.profile_of(a).is_none())
+            .collect()
     }
 
     pub fn all_apps(&self) -> Vec<String> {
-        let mut all: Vec<String> = self.profiles().iter().flat_map(|p| self.profile_apps(p)).collect();
+        let mut all: Vec<String> = self
+            .profiles()
+            .iter()
+            .flat_map(|p| self.profile_apps(p))
+            .collect();
         all.extend(self.unprofiled());
         all
     }
@@ -226,7 +277,9 @@ impl Catalog {
     }
 
     pub fn spec(&self, app: &str) -> Spec {
-        let Some(t) = self.section("apps").and_then(|t| t.get(app)) else { return Spec::nixpkgs() };
+        let Some(t) = self.section("apps").and_then(|t| t.get(app)) else {
+            return Spec::nixpkgs();
+        };
         let s = |k: &str| t.get(k).and_then(|v| v.as_str()).map(String::from);
         Spec {
             source: s("source").unwrap_or_else(|| "nixpkgs".into()),
@@ -293,12 +346,20 @@ impl Catalog {
             bail!("no profile '{p}' (create it with: pkg profile add {p})");
         }
         for p in self.profiles() {
-            let t = self.section_mut("profiles").get_mut(&p).and_then(|i| i.as_table_mut()).unwrap();
+            let t = self
+                .section_mut("profiles")
+                .get_mut(&p)
+                .and_then(|i| i.as_table_mut())
+                .unwrap();
             remove_value(t, "apps", app);
         }
         match profile {
             Some(p) => {
-                let t = self.section_mut("profiles").get_mut(p).and_then(|i| i.as_table_mut()).unwrap();
+                let t = self
+                    .section_mut("profiles")
+                    .get_mut(p)
+                    .and_then(|i| i.as_table_mut())
+                    .unwrap();
                 push_unique(t, "apps", app);
             }
             None => self.keep_in_catalog(app),
@@ -308,7 +369,11 @@ impl Catalog {
 
     pub fn forget(&mut self, app: &str) {
         for p in self.profiles() {
-            let t = self.section_mut("profiles").get_mut(&p).and_then(|i| i.as_table_mut()).unwrap();
+            let t = self
+                .section_mut("profiles")
+                .get_mut(&p)
+                .and_then(|i| i.as_table_mut())
+                .unwrap();
             remove_value(t, "apps", app);
         }
         self.section_mut("apps").remove(app);
@@ -386,5 +451,3 @@ impl HostCfg {
         self.remove("removed", app);
     }
 }
-
-

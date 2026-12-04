@@ -31,16 +31,26 @@ impl Ctx {
                 .to_string(),
         };
         if !repo.join("hosts").join(&host).is_dir() {
-            bail!("no hosts/{host} in {}. Use --host or PKG_HOST.", repo.display());
+            bail!(
+                "no hosts/{host} in {}. Use --host or PKG_HOST.",
+                repo.display()
+            );
         }
-        Ok(Ctx { repo, host, no_apply })
+        Ok(Ctx {
+            repo,
+            host,
+            no_apply,
+        })
     }
 
     pub fn catalog_path(&self) -> PathBuf {
         self.repo.join("packages/catalog.toml")
     }
     pub fn host_path(&self) -> PathBuf {
-        self.repo.join("hosts").join(&self.host).join("packages.toml")
+        self.repo
+            .join("hosts")
+            .join(&self.host)
+            .join("packages.toml")
     }
     pub fn custom_path(&self, app: &str) -> PathBuf {
         self.repo.join("packages/custom").join(format!("{app}.nix"))
@@ -67,7 +77,9 @@ fn expand(p: &Path) -> PathBuf {
 
 /// `repo = "..."` from ~/.config/pkg/config.toml
 fn config_repo() -> Option<PathBuf> {
-    let dir = std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".config"));
+    let dir = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| home().join(".config"));
     let text = std::fs::read_to_string(dir.join("pkg/config.toml")).ok()?;
     let doc: toml_edit::DocumentMut = text.parse().ok()?;
     doc.get("repo")?.as_str().map(PathBuf::from)
