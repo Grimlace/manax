@@ -38,14 +38,14 @@ impl<'a> Session<'a> {
         self.msgs.push(m.into());
     }
 
-    fn touch(&mut self, path: PathBuf) {
+    pub(crate) fn touch(&mut self, path: PathBuf) {
         if !self.others.iter().any(|(p, _)| *p == path) {
             let old = std::fs::read(&path).ok();
             self.others.push((path, old));
         }
     }
 
-    fn restore(&self) {
+    pub(crate) fn restore(&self) {
         let _ = self.cat.0.restore();
         let _ = self.host.0.restore();
         for (p, old) in &self.others {
@@ -616,7 +616,7 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
         spec = Spec::nixpkgs();
         if let Some(url) = &a.flake {
             let input = a.input.clone().unwrap_or_else(|| app.to_string());
-            add_flake_input(&mut s, &input, url)?;
+            add_flake_input(&mut s, &input, url, crate::flake::follows_nixpkgs(url))?;
             spec.source = "flake".into();
             spec.input = Some(input);
             spec.package = a.package.clone();
@@ -709,7 +709,44 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
     s.finish()
 }
 
-fn add_flake_input(s: &mut Session, name: &str, url: &str) -> Result<()> {
+/// Add prepared catalog entries in one change. `prep` runs first inside the session
+/// (write a flake input, copy files), so a failed rebuild undoes it too.
+pub fn add_specs(
+    ctx: &Ctx,
+    items: Vec<(String, Spec)>,
+    profile: Option<String>,
+    prep: impl FnOnce(&mut Session) -> Result<()>,
+) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for (app, _) in &items {
+        if s.cat.has_app(app) {
+            bail!(
+                "'{app}' is already in the catalog (mx info {app}); pick another name with --name"
+            );
+        }
+    }
+    prep(&mut s)?;
+    if let Some(p) = &profile
+        && !s.cat.has_profile(p)
+    {
+        s.cat.add_profile(p, None)?;
+        s.host.add("profiles", p);
+        note(&format!("new profile '{p}' (on)"));
+    }
+    for (app, spec) in &items {
+        s.cat.set_profile(app, profile.as_deref())?;
+        s.cat.set_spec(app, spec);
+        s.host.set_wanted(&s.cat, app, true);
+        s.msg(format!(
+            "install {app} ({}, {})",
+            spec.source,
+            profile.as_deref().unwrap_or("no profile")
+        ));
+    }
+    s.finish()
+}
+
+pub(crate) fn add_flake_input(s: &mut Session, name: &str, url: &str, follows: bool) -> Result<()> {
     let path = s.ctx.repo.join("flake.nix");
     let text = std::fs::read_to_string(&path)?;
     if text.contains(&format!("{name}.url")) || text.contains(&format!("{name} = {{")) {
@@ -725,10 +762,26 @@ fn add_flake_input(s: &mut Session, name: &str, url: &str) -> Result<()> {
         .chars()
         .take_while(|c| c.is_whitespace())
         .collect();
-    lines.insert(marker + 1, format!("{indent}{name}.url = \"{url}\";"));
+    let entry = if follows {
+        // one nixpkgs for everything: smaller downloads, same libraries as the system
+        format!("{indent}{name} = {{ url = \"{url}\"; inputs.nixpkgs.follows = \"nixpkgs\"; }};")
+    } else {
+        format!("{indent}{name}.url = \"{url}\";")
+    };
+    lines.insert(marker + 1, entry);
     s.touch(path.clone());
     s.touch(s.ctx.repo.join("flake.lock"));
     std::fs::write(&path, lines.join("\n") + "\n")?;
+    // new files (a copied local flake) must be known to git before nix can see them
+    let new: Vec<PathBuf> = s
+        .others
+        .iter()
+        .filter(|(_, old)| old.is_none())
+        .map(|(p, _)| p.clone())
+        .collect();
+    if !new.is_empty() {
+        capture(git(&s.ctx.repo).args(["add", "-N", "--"]).args(&new))?;
+    }
     step(&format!("locking new flake input {name}"));
     if let Err(e) = run(nix().args(["flake", "lock"]).arg(&s.ctx.repo)) {
         s.restore();
@@ -753,53 +806,105 @@ pub fn install(ctx: &Ctx, apps: &[String]) -> Result<()> {
     s.finish()
 }
 
-pub fn rm(ctx: &Ctx, apps: &[String]) -> Result<()> {
+/// `mx uninstall`: off this machine, still in the catalog to install again later.
+pub fn uninstall(ctx: &Ctx, apps: &[String]) -> Result<()> {
     let mut s = Session::open(ctx)?;
+    let mut outside = vec![];
     for app in apps {
         if !s.cat.has_app(app) {
-            let strays = scan::strays(&s.cat, &s.host, &Running::load());
-            match strays.iter().find(|x| x.name == *app) {
-                Some(st) => bail!(
-                    "{app} wasn't installed by manax ({}: {}). Remove it there{}",
-                    st.kind,
-                    st.detail,
-                    if st.kind == "flatpak" {
-                        format!(": flatpak uninstall {app}")
-                    } else {
-                        String::new()
-                    }
-                ),
-                None => bail!("'{app}' isn't in the catalog"),
-            }
+            outside.push(app.clone());
+            continue;
         }
         if !s.host.wants(&s.cat, app) {
             note(&format!("{app} isn't installed"));
             continue;
         }
         s.host.set_wanted(&s.cat, app, false);
-        s.msg(format!("remove {app}"));
+        s.msg(format!("uninstall {app}"));
+    }
+    // things manax didn't install can only go away completely
+    for app in &outside {
+        remove_outside(ctx, &s.cat, &s.host, app)?;
+    }
+    if s.msgs.is_empty() {
+        return Ok(());
     }
     s.finish()
 }
 
-pub fn forget(ctx: &Ctx, apps: &[String]) -> Result<()> {
+/// `mx remove`: uninstall and drop from the catalog. Works on anything `mx list` shows:
+/// catalog apps, AppImages, flatpaks and `nix profile` installs made by hand, loose binaries.
+pub fn remove(ctx: &Ctx, apps: &[String]) -> Result<()> {
     let mut s = Session::open(ctx)?;
+    let mut outside = vec![];
     for app in apps {
         if !s.cat.has_app(app) {
-            bail!("'{app}' isn't in the catalog");
+            outside.push(app.clone());
+            continue;
         }
         let spec = s.cat.spec(app);
         s.host.forget(app);
         s.cat.forget(app);
-        s.msg(format!("forget {app}"));
+        s.msg(format!("remove {app}"));
         if spec.source == "flake" {
             note(&format!(
-                "the flake input '{}' stays in flake.nix",
+                "the flake input '{}' stays in flake.nix (mx flake ls)",
                 spec.input.as_deref().unwrap_or(app)
             ));
         }
     }
+    for app in &outside {
+        remove_outside(ctx, &s.cat, &s.host, app)?;
+    }
+    if s.msgs.is_empty() {
+        return Ok(());
+    }
     s.finish()
+}
+
+/// Remove something installed outside the config, wherever it lives.
+fn remove_outside(ctx: &Ctx, cat: &Catalog, host: &HostCfg, app: &str) -> Result<()> {
+    if let Some(l) = crate::appimage::find(app) {
+        crate::appimage::remove(&l)?;
+        println!("{} removed {} (AppImage)", green("✓"), l.file.display());
+        return Ok(());
+    }
+    let want = app.to_lowercase();
+    if let Some((id, ..)) = crate::flatpak::installed()
+        .into_iter()
+        .find(|f| f.0 == app || crate::flatpak::short(&f.0) == want)
+    {
+        step(&format!("uninstalling flatpak {id}"));
+        crate::flatpak::uninstall(&id)?;
+        println!("{} removed {id} (flatpak)", green("✓"));
+        return Ok(());
+    }
+    let strays = scan::strays(cat, host, &Running::load());
+    let Some(st) = strays.iter().find(|x| x.name == app) else {
+        bail!("nothing called '{app}' is installed (mx list shows everything)");
+    };
+    match st.kind.as_str() {
+        "nix profile" => {
+            run(nix().args(["profile", "remove", app]))?;
+            println!("{} removed {app} (nix profile)", green("✓"));
+        }
+        "~/.local/bin" | "~/Applications" => {
+            if !ui::confirm(&format!("delete {}?", st.detail), false) {
+                bail!("cancelled");
+            }
+            std::fs::remove_file(&st.detail)?;
+            println!("{} deleted {}", green("✓"), st.detail);
+        }
+        _ => {
+            print_declared_in(ctx, app);
+            bail!(
+                "{app} comes with the system config ({}), not from manax: remove it from the module that installs it, \
+                 or hide it with: mx ignore {app}",
+                st.detail
+            );
+        }
+    }
+    Ok(())
 }
 
 pub fn mv(ctx: &Ctx, app: &str, profile: &str) -> Result<()> {
@@ -1021,5 +1126,88 @@ pub fn undo(ctx: &Ctx) -> Result<()> {
     }
     capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("manax: undo \"{subject}\"")]))?;
     println!("{} undone: {subject}", green("✓"));
+    Ok(())
+}
+
+// ---------- flatpak / appimage ----------
+
+pub fn flatpak_add(ctx: &Ctx, name: &str, profile: Option<String>) -> Result<()> {
+    let id = crate::flatpak::resolve(name)?;
+    // the app's own short name, also when it was picked from a fuzzy search
+    let app = crate::flatpak::short(&id);
+    let mut spec = Spec::nixpkgs();
+    spec.source = "flatpak".into();
+    spec.id = Some(id.clone());
+    step(&format!("{app} = {id}"));
+    add_specs(ctx, vec![(app, spec)], profile, |_| Ok(()))
+}
+
+pub fn flatpak_list(ctx: &Ctx) -> Result<()> {
+    let s = Session::open(ctx)?;
+    let running = Running::load();
+    let installed = crate::flatpak::installed();
+    let mut t = ui::new_table(&["", "app", "id", "version", "from"]);
+    let mut declared = vec![];
+    for app in s.cat.all_apps() {
+        let spec = s.cat.spec(&app);
+        if spec.source != "flatpak" {
+            continue;
+        }
+        let id = spec.id.clone().unwrap_or_default();
+        let version = installed
+            .iter()
+            .find(|f| f.0 == id)
+            .map(|f| f.2.clone())
+            .unwrap_or_default();
+        declared.push(id.clone());
+        t.add_row(vec![
+            ui::status_cell(Status::of(&s.cat, &s.host, &running, &app)),
+            Cell::new(&app),
+            Cell::new(&id),
+            Cell::new(version),
+            Cell::new(format!(
+                "catalog ({})",
+                s.cat
+                    .profile_of(&app)
+                    .unwrap_or_else(|| "no profile".into())
+            )),
+        ]);
+    }
+    for (id, _, version, inst) in &installed {
+        if declared.contains(id) {
+            continue;
+        }
+        t.add_row(vec![
+            Cell::new("⚠").fg(comfy_table::Color::Yellow),
+            Cell::new(crate::flatpak::short(id)),
+            Cell::new(id),
+            Cell::new(version),
+            Cell::new(format!("by hand ({inst})")),
+        ]);
+    }
+    println!("{t}");
+    println!(
+        " {}",
+        dim("mx fk add <name> -p <profile>  ·  mx fk remove <name>  ·  mx fk search <words>")
+    );
+    Ok(())
+}
+
+pub fn appimage_keep(ctx: &Ctx, name: &str, url: &str, profile: Option<String>) -> Result<()> {
+    let loose = crate::appimage::find(name);
+    let version = loose
+        .as_ref()
+        .map(|l| l.version.clone())
+        .unwrap_or_default();
+    let app = loose
+        .as_ref()
+        .map(|l| l.name.clone())
+        .unwrap_or_else(|| name.to_string());
+    let spec = crate::flake::appimage_spec(url, &version)?;
+    add_specs(ctx, vec![(app, spec)], profile, |_| Ok(()))?;
+    if let Some(l) = loose {
+        crate::appimage::remove(&l)?;
+        note(&format!("removed the loose copy {}", l.file.display()));
+    }
     Ok(())
 }

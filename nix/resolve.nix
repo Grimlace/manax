@@ -19,6 +19,15 @@ let
   specs = cat.apps or { };
   removed = hostCfg.removed or [ ];
 
+  # packages/custom/<app>.nix may be written either way:
+  #   { pkgs, lib, inputs, ... }: <package>     (manax style)
+  #   { stdenv, fetchurl, ... }: <derivation>   (nixpkgs style, called with callPackage;
+  #                                              it may also ask for `inputs`)
+  callCustom = pkgs: f:
+    let args = builtins.functionArgs f;
+    in if args ? pkgs then f { inherit pkgs lib inputs; }
+       else pkgs.callPackage f (lib.optionalAttrs (args ? inputs) { inherit inputs; });
+
   profileApps = p:
     if profiles ? ${p} then profiles.${p}.apps or [ ]
     else throw "manax: profile '${p}' is enabled in ${toString host} but missing from ${toString catalog}";
@@ -44,13 +53,13 @@ in rec {
     let s = spec n; system = pkgs.stdenv.hostPlatform.system; in
     if s.source == "nixpkgs" then
       lib.attrByPath (lib.splitString "." (s.attr or n))
-        (throw "manax: '${s.attr or n}' is not in nixpkgs (app '${n}'). Try: pkg search ${n}") pkgs
+        (throw "manax: '${s.attr or n}' is not in nixpkgs (app '${n}'). Try: mx search ${n}") pkgs
     else if s.source == "flake" then
       let input = inputs.${s.input or n}
             or (throw "manax: flake input '${s.input or n}' is missing from flake.nix (app '${n}')");
       in input.packages.${system}.${s.package or "default"}
     else if s.source == "appimage" then mkAppImage pkgs n s
-    else if s.source == "custom" then import (customDir + "/${n}.nix") { inherit pkgs lib inputs; }
+    else if s.source == "custom" then callCustom pkgs (import (customDir + "/${n}.nix"))
     else if s.source == "nixos" || s.source == "flatpak" then null
     else throw "manax: app '${n}' has unknown source '${s.source}'";
 

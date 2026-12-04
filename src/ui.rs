@@ -155,27 +155,55 @@ pub fn overview(
         .map(|a| (Status::of(cat, host, running, &a), a))
         .filter(|(s, _)| !only_installed || s.installed())
         .collect();
-    if !loose.is_empty() || !strays.is_empty() {
-        let mut cells: Vec<(usize, String)> = loose
-            .iter()
-            .map(|(s, a)| (a.chars().count() + 2, format!("{} {a}", s.icon())))
-            .collect();
-        cells.extend(strays.iter().map(|s| {
-            (
-                s.name.chars().count() + 2,
-                format!("{} {}", yellow("⚠"), s.name),
-            )
-        }));
+    if !loose.is_empty() {
         rows.push(Row {
             name: "no-profile".into(),
             state: yellow("—"),
-            count: format!("{}", loose.len() + strays.len()),
-            desc: if strays.is_empty() {
-                "apps not in any profile".into()
-            } else {
-                "⚠ = installed outside manax (mx list none)".into()
-            },
-            cells,
+            count: format!("{}", loose.len()),
+            desc: "in the catalog, not in any profile".into(),
+            cells: loose
+                .iter()
+                .map(|(s, a)| (a.chars().count() + 2, format!("{} {a}", s.icon())))
+                .collect(),
+            link: "none".into(),
+        });
+    }
+    // Everything installed some other way, so `mx list` shows all of it.
+    type Group<'a> = (&'a str, &'a str, String, fn(&Stray) -> bool);
+    let groups: [Group; 3] = [
+        (
+            "appimages",
+            "~/AppImages, in your app launcher",
+            green("●"),
+            |s| s.kind == "appimage",
+        ),
+        (
+            "flatpak",
+            "installed by hand, not in the config",
+            yellow("⚠"),
+            |s| s.kind == "flatpak",
+        ),
+        (
+            "other",
+            "installed outside manax (system modules, nix profile, loose files)",
+            yellow("⚠"),
+            |s| s.kind != "appimage" && s.kind != "flatpak",
+        ),
+    ];
+    for (name, desc, icon, test) in groups {
+        let items: Vec<&Stray> = strays.iter().filter(|s| test(s)).collect();
+        if items.is_empty() {
+            continue;
+        }
+        rows.push(Row {
+            name: name.into(),
+            state: dim("—"),
+            count: format!("{}", items.len()),
+            desc: desc.into(),
+            cells: items
+                .iter()
+                .map(|s| (s.name.chars().count() + 2, format!("{icon} {}", s.name)))
+                .collect(),
             link: "none".into(),
         });
     }
@@ -216,7 +244,7 @@ pub fn overview(
     println!(
         " {}",
         dim(&format!(
-            "● installed  ✗ not installed{pending}  ·  mx list <profile> for details"
+            "● installed  ✗ not installed  ⚠ not in the config{pending}\n mx list <profile> for details  ·  mx remove <name> works on everything"
         ))
     );
 }
@@ -385,5 +413,96 @@ pub fn truncate(s: &str, max: usize) -> String {
         let mut out: String = s.chars().take(max - 1).collect();
         out.push('…');
         out
+    }
+}
+
+/// Ask which of several options to use: a numbered table, then a prompt.
+/// `multi`: several numbers ("1 3") or `a` for all. Empty input or `q` cancels.
+/// Without a terminal it can't ask, so it fails and lists the options.
+pub fn pick(
+    question: &str,
+    header: &[&str],
+    rows: &[Vec<String>],
+    multi: bool,
+) -> anyhow::Result<Vec<usize>> {
+    use std::io::{BufRead, IsTerminal, Write};
+    if rows.len() == 1 {
+        return Ok(vec![0]);
+    }
+    let mut cols = vec!["#"];
+    cols.extend_from_slice(header);
+    let mut t = new_table(&cols);
+    for (i, r) in rows.iter().enumerate() {
+        let mut cells = vec![Cell::new(i + 1).fg(Color::Cyan)];
+        cells.extend(r.iter().enumerate().map(|(j, c)| {
+            let cell = Cell::new(c);
+            if j == 0 {
+                cell.add_attribute(Attribute::Bold)
+            } else {
+                cell
+            }
+        }));
+        t.add_row(cells);
+    }
+    println!("{t}");
+    if !std::io::stdin().is_terminal() {
+        anyhow::bail!("{question}: several match, and there's no terminal to ask in");
+    }
+    let hint = if multi {
+        "numbers (e.g. 1 3), a = all, Enter = cancel"
+    } else {
+        "number, Enter = cancel"
+    };
+    loop {
+        print!("{} {} ", bold(question), dim(&format!("[{hint}]")));
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line)?;
+        let line = line.trim().to_lowercase();
+        if line.is_empty() || line == "q" {
+            anyhow::bail!("cancelled");
+        }
+        if multi && (line == "a" || line == "all") {
+            return Ok((0..rows.len()).collect());
+        }
+        let nums: Result<Vec<usize>, _> = line
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.parse::<usize>())
+            .collect();
+        match nums {
+            Ok(n)
+                if !n.is_empty()
+                    && n.iter().all(|&x| (1..=rows.len()).contains(&x))
+                    && (multi || n.len() == 1) =>
+            {
+                let mut n: Vec<usize> = n.into_iter().map(|x| x - 1).collect();
+                n.dedup();
+                return Ok(n);
+            }
+            _ => println!("{}", red(&format!("pick between 1 and {}", rows.len()))),
+        }
+    }
+}
+
+/// y/N question; no terminal = no.
+pub fn confirm(question: &str, default_yes: bool) -> bool {
+    use std::io::{BufRead, IsTerminal, Write};
+    if !std::io::stdin().is_terminal() {
+        return false;
+    }
+    print!(
+        "{} {} ",
+        bold(question),
+        dim(if default_yes { "[Y/n]" } else { "[y/N]" })
+    );
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    if std::io::stdin().lock().read_line(&mut line).is_err() {
+        return false;
+    }
+    match line.trim().to_lowercase().as_str() {
+        "" => default_yes,
+        s => s.starts_with('y'),
     }
 }

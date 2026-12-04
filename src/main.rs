@@ -1,7 +1,10 @@
+mod appimage;
 mod cli;
 mod ctx;
 mod diff;
 mod files;
+mod flake;
+mod flatpak;
 mod ops;
 mod progress;
 mod scan;
@@ -9,7 +12,7 @@ mod sys;
 mod ui;
 
 use clap::{CommandFactory, Parser};
-use cli::{Cli, Cmd, CompShell, NameKind, ProfileCmd};
+use cli::{AppimageCmd, Cli, Cmd, CompShell, FlakeCmd, FlatpakCmd, NameKind, ProfileCmd};
 
 fn main() {
     let cli = Cli::parse();
@@ -40,6 +43,42 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         print!("{out}");
         return Ok(());
     }
+    // these need no nixos-config (the AppImage watcher runs `ap sync` from systemd)
+    match &cli.cmd {
+        Cmd::Appimage {
+            cmd: AppimageCmd::Sync { quiet },
+        } => return appimage::sync(*quiet),
+        Cmd::Appimage {
+            cmd: AppimageCmd::List,
+        } => {
+            appimage::ls();
+            return Ok(());
+        }
+        Cmd::Appimage {
+            cmd: AppimageCmd::Remove { names },
+        } => {
+            for n in names {
+                let l = appimage::find(n).ok_or_else(|| {
+                    anyhow::anyhow!("no AppImage called '{n}' in ~/AppImages (mx ap ls)")
+                })?;
+                appimage::remove(&l)?;
+                println!("{} removed {}", ui::green("✓"), l.file.display());
+            }
+            return Ok(());
+        }
+        Cmd::Flatpak {
+            cmd: FlatpakCmd::Search { query },
+        } => {
+            let cat = ctx::Ctx::new(cli.repo.clone(), cli.host.clone(), true)
+                .ok()
+                .and_then(|c| files::Catalog::load(c.catalog_path()).ok());
+            let ids: Vec<String> = cat
+                .map(|c| c.all_apps().iter().filter_map(|a| c.spec(a).id).collect())
+                .unwrap_or_default();
+            return flatpak::print_search(&query.join(" "), &|id| ids.iter().any(|x| x == id));
+        }
+        _ => {}
+    }
     if let Cmd::Completions { shell } = cli.cmd {
         print!("{}", completions(shell));
         return Ok(());
@@ -49,8 +88,35 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::List { profile, installed } => ops::list(&ctx, profile, installed),
         Cmd::Add(a) => ops::add(&ctx, a),
         Cmd::Install { apps } => ops::install(&ctx, &apps),
-        Cmd::Rm { apps } => ops::rm(&ctx, &apps),
-        Cmd::Forget { apps } => ops::forget(&ctx, &apps),
+        Cmd::Uninstall { apps } => ops::uninstall(&ctx, &apps),
+        Cmd::Remove { apps } => ops::remove(&ctx, &apps),
+        Cmd::Flake {
+            cmd:
+                FlakeCmd::Add {
+                    thing,
+                    profile,
+                    name,
+                },
+        } => flake::add(&ctx, &thing, profile, name),
+        Cmd::Flake {
+            cmd: FlakeCmd::Show { thing },
+        } => flake::show(&thing),
+        Cmd::Flake {
+            cmd: FlakeCmd::List,
+        } => flake::ls(&ctx),
+        Cmd::Flatpak {
+            cmd: FlatpakCmd::Add { name, profile },
+        } => ops::flatpak_add(&ctx, &name, profile),
+        Cmd::Flatpak {
+            cmd: FlatpakCmd::List,
+        } => ops::flatpak_list(&ctx),
+        Cmd::Flatpak {
+            cmd: FlatpakCmd::Remove { names },
+        } => ops::remove(&ctx, &names),
+        Cmd::Appimage {
+            cmd: AppimageCmd::Keep { name, url, profile },
+        } => ops::appimage_keep(&ctx, &name, &url, profile),
+        Cmd::Flatpak { .. } | Cmd::Appimage { .. } => unreachable!(),
         Cmd::Mv { app, profile } => ops::mv(&ctx, &app, &profile),
         Cmd::Enable { profiles } => ops::enable(&ctx, &profiles, true, &[]),
         Cmd::Disable { profiles, keep } => ops::enable(&ctx, &profiles, false, &keep),
@@ -75,7 +141,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
 }
 
 // Subcommands whose positional arguments are app / profile names.
-const APP_CMDS: &str = "add adopt install i rm uninstall remove forget mv info try ignore";
+const APP_CMDS: &str = "add adopt install i uninstall un remove rm forget mv info try ignore";
 const PROFILE_CMDS: &str = "list ls enable disable";
 
 /// The program answers to both names.

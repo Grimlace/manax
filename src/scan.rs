@@ -132,12 +132,12 @@ pub fn strays(cat: &Catalog, host: &HostCfg, running: &Running) -> Vec<Stray> {
             sys::capture(Command::new("flatpak").args(["list", "--app", "--columns=application"]))
     {
         for id in list.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            if !flatpak_ids.contains(id) {
+            if !flatpak_ids.contains(id) && !ignored.contains(id) {
                 keep(
                     Stray {
-                        name: id.to_string(),
+                        name: crate::flatpak::short(id),
                         kind: "flatpak".into(),
-                        detail: "installed by hand".into(),
+                        detail: id.to_string(),
                     },
                     &mut out,
                 );
@@ -168,6 +168,17 @@ pub fn strays(cat: &Catalog, host: &HostCfg, running: &Running) -> Vec<Stray> {
                 &mut out,
             );
         }
+    }
+    // 5. ~/AppImages: managed by `mx ap` (launcher entries), but not in the config
+    for l in crate::appimage::list() {
+        keep(
+            Stray {
+                name: l.name,
+                kind: "appimage".into(),
+                detail: l.file.display().to_string(),
+            },
+            &mut out,
+        );
     }
     if let Ok(entries) = std::fs::read_dir(home().join("Applications")) {
         for e in entries.flatten() {

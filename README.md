@@ -55,23 +55,40 @@ manax works out which one a change needs. `mx rebuild` does both;
 ## Commands
 
 ```sh
-mx list [profile|none] [-i]     # overview / one profile as a table / no-profile + strays
+mx list [profile|none] [-i]     # everything: profiles, AppImages, flatpaks and other things installed by hand
 mx info <app>                   # source, version, size, where it's declared
 mx search <words>               # nixpkgs at your system's revision
 mx try <app>...                 # temporary shell, installs nothing
 
-mx add <app> [-p profile]       # catalog + install (alias: adopt)
-    --attr wineWow64Packages.staging   --flake github:o/r   --input <existing input>
-    --flatpak org.foo.Bar   --appimage <url> [--version v]   --nixos programs.x.enable   --custom
+mx add <app> [-p profile]       # nixpkgs app: catalog + install (alias: adopt)
+    --attr wineWow64Packages.staging   --appimage <url> [--version v]   --nixos programs.x.enable   --custom
 mx install <app>...             # install catalog apps
-mx rm <app>...                  # uninstall, keep in catalog
-mx forget <app>...              # uninstall and drop from catalog (flake inputs stay)
+mx uninstall <app>...           # off this machine, stays in the catalog (alias: un)
+mx remove <app>...              # uninstall + drop from the catalog (alias: rm). Also works on
+                                # AppImages, flatpaks / nix profile installs made by hand, loose files
 mx mv <app> <profile|none>      # regroup; never changes what's installed
+
+mx flake add <thing> [-p profile] [--name n]
+    # github:o/r · https://github.com/o/r · any flake URL     -> flake input (follows your nixpkgs) + app
+    # a repo without flake.nix  -> offers nixpkgs, then its AppImage release, else writes a starter
+    #                              packages/custom/<name>.nix to fill in
+    # ./thing.nix (callPackage style or { pkgs, ... }:)    -> copied to packages/custom/
+    # ./dir with a flake.nix                                -> copied to flakes/<name>/, path input
+mx flake show <thing>           # its packages, adds nothing
+mx flake ls                     # inputs and the apps that use them
+
+mx fk search <words>            # Flathub (alias of `mx flatpak`)
+mx fk add <name> [-p profile]   # `sober` -> org.vinegarhq.Sober
+mx fk ls · mx fk remove <name>
+
+mx ap ls                        # ~/AppImages (alias of `mx appimage`)
+mx ap keep <app> <url> [-p p]   # declare it in the config, drop the loose file
+mx ap remove <app> · mx ap sync
 
 mx enable <profile>...          # turn a group on
 mx disable <profile>... [--keep app,app]
 mx profile add <name> [-d text] | mx profile rm <name>
-mx ignore <name>... [--undo]    # hide strays from the no-profile list
+mx ignore <name>... [--undo]    # hide things from `mx list`
 
 mx rebuild [switch|boot|test|build|apps]
 mx update [input...]            # nix flake update + rebuild (lock restored on failure)
@@ -80,9 +97,21 @@ mx undo                         # revert the last manax commit + rebuild
 -n / --no-apply                  # any change: edit only, apply later with `mx rebuild`
 ```
 
-"Strays" are things installed outside manax: GUI apps other NixOS modules install,
-`nix profile` installs, hand-installed flatpaks, and loose binaries/AppImages in
-`~/.local/bin` or `~/Applications`.
+When a name matches several things (flatpaks with the same name, a flake with several
+packages), manax shows a numbered list and asks; Enter cancels.
+
+### AppImages
+
+A finished download ending in `.AppImage` in `~/Downloads` is moved to `~/AppImages`
+by a systemd user unit (it watches the folder; nothing polls). Every AppImage there
+gets a launcher entry and icon taken from inside it (`~/.local/share/applications`,
+`~/.local/share/icons`), so any app launcher finds it. Deleting the file removes the
+entry; a newer download of the same app replaces the older file. They're not in the
+config: `mx ap keep <app> <url>` makes one declarative.
+
+Things installed outside manax (GUI apps other NixOS modules install, `nix profile`
+installs, hand-installed flatpaks, loose binaries in `~/.local/bin`) show up in `mx list`
+with ⚠; `mx remove` removes them where it can.
 
 ## Setup
 

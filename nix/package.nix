@@ -1,4 +1,4 @@
-{ lib, rustPlatform, installShellFiles }:
+{ lib, rustPlatform, installShellFiles, makeWrapper, squashfsTools, curl }:
 rustPlatform.buildRustPackage {
   pname = "manax";
   version = (lib.importTOML ../Cargo.toml).package.version;
@@ -9,9 +9,11 @@ rustPlatform.buildRustPackage {
   };
   cargoLock.lockFile = ../Cargo.lock;
 
-  nativeBuildInputs = [ installShellFiles ];
+  nativeBuildInputs = [ installShellFiles makeWrapper ];
   # `mx` is the everyday name; `manax` works too. Completions cover both.
   postInstall = ''
+    # unsquashfs reads AppImages, curl talks to Flathub and GitHub (yours win if on PATH)
+    wrapProgram $out/bin/manax --suffix PATH : ${lib.makeBinPath [ squashfsTools curl ]}
     ln -s manax $out/bin/mx
     installShellCompletion --cmd manax \
       --bash <($out/bin/manax completions bash) \

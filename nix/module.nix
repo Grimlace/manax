@@ -27,6 +27,25 @@ in {
 
       # The user profile with the ordinary apps: on PATH, in menus (XDG_DATA_DIRS), etc.
       environment.profiles = lib.mkAfter [ "$HOME/.local/state/nix/profiles/manax" ];
+
+      # AppImages: a finished *.AppImage download in ~/Downloads moves to ~/AppImages and
+      # gets a launcher entry; adding/deleting files in ~/AppImages updates the entries.
+      systemd.user.paths.manax-appimages = {
+        description = "Watch for AppImages to add to the app launcher";
+        wantedBy = [ "default.target" ];
+        pathConfig = {
+          PathChanged = [ "%h/Downloads" "%h/AppImages" ];
+          MakeDirectory = true;
+        };
+      };
+      systemd.user.services.manax-appimages = {
+        description = "Move AppImage downloads to ~/AppImages and update launcher entries";
+        wantedBy = [ "default.target" ];   # also once at login, for anything that came in meanwhile
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${manaxBin}/bin/manax appimage sync --quiet";
+        };
+      };
     }
     (if flatpaks != [ ] then {
       services.flatpak.enable = true;

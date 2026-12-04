@@ -48,17 +48,39 @@ pub enum Cmd {
         apps: Vec<String>,
     },
 
-    /// Uninstall apps but keep them in the catalog
-    #[command(visible_aliases = ["uninstall", "remove"])]
-    Rm {
+    /// Uninstall apps but keep them in the catalog (to install again later)
+    #[command(visible_alias = "un")]
+    Uninstall {
         #[arg(required = true)]
         apps: Vec<String>,
     },
 
-    /// Uninstall apps and delete them from the catalog
-    Forget {
+    /// Uninstall and delete from the catalog. Also removes anything `mx list` shows that
+    /// manax didn't install: AppImages, flatpaks and `nix profile` installs made by hand
+    #[command(visible_alias = "rm", alias = "forget")]
+    Remove {
         #[arg(required = true)]
         apps: Vec<String>,
+    },
+
+    /// Apps from flakes, GitHub repos or .nix files you wrote
+    Flake {
+        #[command(subcommand)]
+        cmd: FlakeCmd,
+    },
+
+    /// Flatpaks by short name (`sober` = org.vinegarhq.Sober)
+    #[command(visible_alias = "fk")]
+    Flatpak {
+        #[command(subcommand)]
+        cmd: FlatpakCmd,
+    },
+
+    /// AppImages in ~/AppImages (downloads are moved there and added to the app launcher)
+    #[command(visible_alias = "ap")]
+    Appimage {
+        #[command(subcommand)]
+        cmd: AppimageCmd,
     },
 
     /// Move an app to another profile (`none` = no profile); never changes what's installed
@@ -233,4 +255,77 @@ pub enum CompShell {
 pub enum NameKind {
     Apps,
     Profiles,
+}
+
+#[derive(Subcommand)]
+pub enum FlakeCmd {
+    /// Add an app from: a flake URL (github:owner/repo, https://github.com/owner/repo, ...),
+    /// a GitHub repo without a flake (uses nixpkgs or its AppImage release, or writes a
+    /// starter file), a .nix file you wrote, or a directory with a flake.nix.
+    /// Local files are copied into nixos-config.
+    Add {
+        thing: String,
+        #[arg(short, long)]
+        profile: Option<String>,
+        /// App name [default: from the package]
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// What a flake offers, without adding anything
+    Show { thing: String },
+    /// Flake inputs in nixos-config and which apps use them
+    #[command(visible_alias = "ls")]
+    List,
+}
+
+#[derive(Subcommand)]
+pub enum FlatpakCmd {
+    /// Search Flathub
+    #[command(visible_alias = "s")]
+    Search {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+    /// Add by short name or full id; asks when several apps share the name
+    Add {
+        name: String,
+        #[arg(short, long)]
+        profile: Option<String>,
+    },
+    /// Flatpaks in the catalog and installed by hand
+    #[command(visible_alias = "ls")]
+    List,
+    /// Uninstall (from the catalog, or a flatpak installed by hand)
+    #[command(visible_aliases = ["rm", "uninstall"])]
+    Remove {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
+pub enum AppimageCmd {
+    /// AppImages in ~/AppImages
+    #[command(visible_alias = "ls")]
+    List,
+    /// Move AppImage downloads to ~/AppImages and update launcher entries (the watcher runs this)
+    Sync {
+        /// Plain output, for the systemd journal
+        #[arg(long, hide = true)]
+        quiet: bool,
+    },
+    /// Declare one in the config (downloaded again on a fresh install), then drop the loose file
+    Keep {
+        name: String,
+        /// Where to download it from
+        url: String,
+        #[arg(short, long)]
+        profile: Option<String>,
+    },
+    /// Delete AppImages and their launcher entries
+    #[command(visible_alias = "rm")]
+    Remove {
+        #[arg(required = true)]
+        names: Vec<String>,
+    },
 }
