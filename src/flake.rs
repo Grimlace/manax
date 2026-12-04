@@ -168,7 +168,19 @@ pub fn show(thing: &str) -> Result<()> {
 }
 
 /// What the input's packages become in the catalog.
-fn pick_packages(r: &str, pkgs: Vec<Pkg>) -> Result<Vec<Pkg>> {
+fn pick_packages(r: &str, pkgs: Vec<Pkg>, wanted: &[String]) -> Result<Vec<Pkg>> {
+    if !wanted.is_empty() {
+        let mut out = vec![];
+        let mut pkgs: Vec<Option<Pkg>> = pkgs.into_iter().map(Some).collect();
+        for w in wanted {
+            let i = pkgs
+                .iter()
+                .position(|p| p.as_ref().is_some_and(|p| p.attr == *w || p.name == *w))
+                .with_context(|| format!("{r} has no package '{w}' (mx flake show {r})"))?;
+            out.extend(pkgs[i].take());
+        }
+        return Ok(out);
+    }
     if pkgs.is_empty() {
         bail!("{r} has no packages for {}", system());
     }
@@ -192,20 +204,27 @@ fn pick_packages(r: &str, pkgs: Vec<Pkg>) -> Result<Vec<Pkg>> {
     Ok(chosen.into_iter().filter_map(|i| pkgs[i].take()).collect())
 }
 
-pub fn add(ctx: &Ctx, thing: &str, profile: Option<String>, name: Option<String>) -> Result<()> {
+pub fn add(
+    ctx: &Ctx,
+    thing: &str,
+    profile: Option<String>,
+    name: Option<String>,
+    packages: &[String],
+    yes: bool,
+) -> Result<()> {
     // a path as given, or relative to nixos-config (packages/custom/x.nix)
     let mut path = PathBuf::from(shellexpand(thing));
     if !path.exists() && ctx.repo.join(thing).exists() {
         path = ctx.repo.join(thing);
     }
     if path.exists() {
-        return add_local(ctx, &path, profile, name);
+        return add_local(ctx, &path, profile, name, packages);
     }
     let r = normalize(thing);
     step(&format!("reading {r}"));
     match probe(&r)? {
         Probe::Flake(pkgs) => {
-            let pkgs = pick_packages(&r, pkgs)?;
+            let pkgs = pick_packages(&r, pkgs, packages)?;
             let input = name.clone().unwrap_or_else(|| {
                 if pkgs.len() == 1 {
                     pkgs[0].name.clone()
@@ -233,7 +252,7 @@ pub fn add(ctx: &Ctx, thing: &str, profile: Option<String>, name: Option<String>
                 ops::add_flake_input(s, &input, &r, follows)
             })
         }
-        Probe::NoFlake => no_flake(ctx, &r, profile, name),
+        Probe::NoFlake => no_flake(ctx, &r, profile, name, yes),
     }
 }
 
@@ -245,14 +264,20 @@ fn shellexpand(s: &str) -> String {
 }
 
 /// A repo without flake.nix: nixpkgs, an AppImage release, or a starter file to fill in.
-fn no_flake(ctx: &Ctx, r: &str, profile: Option<String>, name: Option<String>) -> Result<()> {
+fn no_flake(
+    ctx: &Ctx,
+    r: &str,
+    profile: Option<String>,
+    name: Option<String>,
+    yes: bool,
+) -> Result<()> {
     let app = name.unwrap_or_else(|| repo_name(r).to_lowercase());
     note(&format!("{r} has no flake.nix"));
 
     // 1. nixpkgs has it?
     let expr = format!("{}.pkgs.{app}.name", ctx.flake_attr());
     if let Ok(drv) = capture(nix().args(["eval", "--raw", &expr]))
-        && ui::confirm(&format!("nixpkgs has {drv}; install that?"), true)
+        && (yes || ui::confirm(&format!("nixpkgs has {drv}; install that?"), true))
     {
         return ops::add_specs(ctx, vec![(app, Spec::nixpkgs())], profile, |_| Ok(()));
     }
@@ -281,10 +306,11 @@ fn no_flake(ctx: &Ctx, r: &str, profile: Option<String>, name: Option<String>) -
             .find(|u| u.contains("x86_64") || u.contains("amd64"))
             .or(assets.first());
         if let Some(url) = best
-            && ui::confirm(
-                &format!("its latest release ({tag}) has an AppImage; use that?"),
-                true,
-            )
+            && (yes
+                || ui::confirm(
+                    &format!("its latest release ({tag}) has an AppImage; use that?"),
+                    true,
+                ))
         {
             let spec = appimage_spec(url, &tag)?;
             return ops::add_specs(ctx, vec![(app, spec)], profile, |_| Ok(()));
@@ -343,7 +369,13 @@ pub fn appimage_spec(url: &str, version: &str) -> Result<Spec> {
 }
 
 /// ./thing.nix -> packages/custom/<name>.nix; ./dir with flake.nix -> flakes/<name>/
-fn add_local(ctx: &Ctx, path: &Path, profile: Option<String>, name: Option<String>) -> Result<()> {
+fn add_local(
+    ctx: &Ctx,
+    path: &Path,
+    profile: Option<String>,
+    name: Option<String>,
+    packages: &[String],
+) -> Result<()> {
     let path = std::fs::canonicalize(path)?;
     if path.is_dir() {
         if !path.join("flake.nix").exists() {
@@ -356,7 +388,7 @@ fn add_local(ctx: &Ctx, path: &Path, profile: Option<String>, name: Option<Strin
         let Probe::Flake(pkgs) = probe(&r)? else {
             bail!("{} has no flake.nix", path.display())
         };
-        let pkgs = pick_packages(&r, pkgs)?;
+        let pkgs = pick_packages(&r, pkgs, packages)?;
         let input = name.clone().unwrap_or_else(|| {
             if pkgs.len() == 1 {
                 pkgs[0].name.clone()

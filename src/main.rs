@@ -8,11 +8,12 @@ mod flatpak;
 mod ops;
 mod progress;
 mod scan;
+mod skill;
 mod sys;
 mod ui;
 
 use clap::{CommandFactory, Parser};
-use cli::{AppimageCmd, Cli, Cmd, CompShell, FlakeCmd, FlatpakCmd, NameKind, ProfileCmd};
+use cli::{AppimageCmd, Cli, Cmd, CompShell, FlakeCmd, FlatpakCmd, NameKind, ProfileCmd, SkillCmd};
 
 fn main() {
     let cli = Cli::parse();
@@ -45,6 +46,19 @@ fn run(cli: Cli) -> anyhow::Result<()> {
     }
     // these need no nixos-config (the AppImage watcher runs `ap sync` from systemd)
     match &cli.cmd {
+        Cmd::Skill {
+            cmd: SkillCmd::Install,
+        } => return skill::install(),
+        Cmd::Skill {
+            cmd: SkillCmd::Uninstall,
+        } => return skill::uninstall(),
+        Cmd::Skill {
+            cmd: SkillCmd::Status,
+        } => return skill::status(),
+        Cmd::HelpMd => {
+            skill::help_md();
+            return Ok(());
+        }
         Cmd::Appimage {
             cmd: AppimageCmd::Sync { quiet },
         } => return appimage::sync(*quiet),
@@ -96,8 +110,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     thing,
                     profile,
                     name,
+                    packages,
+                    yes,
                 },
-        } => flake::add(&ctx, &thing, profile, name),
+        } => flake::add(&ctx, &thing, profile, name, &packages, yes),
         Cmd::Flake {
             cmd: FlakeCmd::Show { thing },
         } => flake::show(&thing),
@@ -116,7 +132,9 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Appimage {
             cmd: AppimageCmd::Keep { name, url, profile },
         } => ops::appimage_keep(&ctx, &name, &url, profile),
-        Cmd::Flatpak { .. } | Cmd::Appimage { .. } => unreachable!(),
+        Cmd::Flatpak { .. } | Cmd::Appimage { .. } | Cmd::Skill { .. } | Cmd::HelpMd => {
+            unreachable!()
+        }
         Cmd::Mv { app, profile } => ops::mv(&ctx, &app, &profile),
         Cmd::Enable { profiles } => ops::enable(&ctx, &profiles, true, &[]),
         Cmd::Disable { profiles, keep } => ops::enable(&ctx, &profiles, false, &keep),

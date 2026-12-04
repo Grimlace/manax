@@ -23,7 +23,7 @@ in {
     {
       environment.systemPackages = packages ++ [ manaxBin ];
       environment.etc."manax/state.json".text = builtins.toJSON (r.stateFor pkgs r.systemApps);
-      environment.pathsToLink = [ "/share/nushell" ];   # nushell completions (manax, ...)
+      environment.pathsToLink = [ "/share/nushell" "/share/manax" ];   # nushell completions; the agent skill
 
       # The user profile with the ordinary apps: on PATH, in menus (XDG_DATA_DIRS), etc.
       environment.profiles = lib.mkAfter [ "$HOME/.local/state/nix/profiles/manax" ];

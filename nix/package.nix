@@ -5,7 +5,7 @@ rustPlatform.buildRustPackage {
 
   src = lib.fileset.toSource {
     root = ../.;
-    fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../src ];
+    fileset = lib.fileset.unions [ ../Cargo.toml ../Cargo.lock ../src ../skill ];
   };
   cargoLock.lockFile = ../Cargo.lock;
 
@@ -22,6 +22,10 @@ rustPlatform.buildRustPackage {
     # bash and fish load completions by command name; the files cover both names
     ln -s manax.bash $out/share/bash-completion/completions/mx.bash
     ln -s manax.fish $out/share/fish/vendor_completions.d/mx.fish
+    # the agent skill (Agent Skills format), with a command reference made from --help
+    mkdir -p $out/share/manax/skills
+    cp -r skill/manax $out/share/manax/skills/manax
+    $out/bin/manax __help-md > $out/share/manax/skills/manax/references/commands.md
     # nushell loads files from <data dir>/nushell/vendor/autoload on startup
     $out/bin/manax completions nushell > manax.nu
     install -Dm444 manax.nu $out/share/nushell/vendor/autoload/manax.nu

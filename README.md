@@ -149,6 +149,15 @@ built with; `mx list` compares against it to show pending changes).
 Settings: `--repo` / `MANAX_REPO` / `repo = "..."` in `~/.config/manax/config.toml`
 (default `~/nixos-config`), `--host` / `MANAX_HOST` (default: hostname).
 
+## Coding agents
+
+`skill/manax/` is an [Agent Skills](https://agentskills.io) skill (`SKILL.md` plus
+`references/`) that teaches coding agents what manax does and how to drive it safely
+(no-terminal choices, sudo, re-login). The package adds `references/commands.md`,
+generated from `--help`. `mx skill install` links it into `~/.agents/skills` (shared by
+several agents) and into `~/.claude`, `~/.codex`, `~/.gemini`, `~/.copilot` when those
+exist. `mx skill status` shows where it's linked.
+
 ## Development
 
 ```sh

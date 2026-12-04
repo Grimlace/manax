@@ -162,6 +162,16 @@ pub enum Cmd {
     #[command(name = "__build", hide = true)]
     Build { installable: String },
 
+    /// The agent skill (SKILL.md) that teaches coding agents to use manax
+    Skill {
+        #[command(subcommand)]
+        cmd: SkillCmd,
+    },
+
+    /// Every command's help as markdown (for the skill)
+    #[command(name = "__help-md", hide = true)]
+    HelpMd,
+
     /// Names for shell completion
     #[command(name = "__names", hide = true)]
     Names { kind: NameKind },
@@ -270,6 +280,12 @@ pub enum FlakeCmd {
         /// App name [default: from the package]
         #[arg(long)]
         name: Option<String>,
+        /// Package(s) of the flake to add, instead of being asked (repeatable)
+        #[arg(long = "package", value_name = "ATTR")]
+        packages: Vec<String>,
+        /// Answer yes to its questions (use nixpkgs / the AppImage release when there's no flake)
+        #[arg(short, long)]
+        yes: bool,
     },
     /// What a flake offers, without adding anything
     Show { thing: String },
@@ -328,4 +344,16 @@ pub enum AppimageCmd {
         #[arg(required = true)]
         names: Vec<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub enum SkillCmd {
+    /// Link the skill into every agent's skills folder found (~/.agents/skills, plus
+    /// ~/.claude, ~/.codex, ~/.gemini, ~/.config/opencode, ~/.copilot when they exist)
+    Install,
+    /// Remove those links
+    Uninstall,
+    /// Where the skill is, and where it's linked
+    #[command(visible_alias = "ls")]
+    Status,
 }
