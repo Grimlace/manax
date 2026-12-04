@@ -145,6 +145,7 @@ const CATALOG_TEMPLATE: &str = "\
 #   source = \"flake\"     input = \"helium\"  package = \"default\"
 #   source = \"flatpak\"   id = \"org.vinegarhq.Sober\"
 #   source = \"appimage\"  url = \"...\"  hash = \"sha256-...\"  version = \"1.0\"
+#                        repo = \"owner/repo\"  asset = \"App-*-x86_64.AppImage\"  (mx update follows releases)
 #   source = \"nixos\"     enable = [\"programs.steam.enable\"]  match = [\"steam\"]
 #   source = \"custom\"    builds packages/custom/<name>.nix
 ";
@@ -160,6 +161,10 @@ pub struct Spec {
     pub url: Option<String>,
     pub hash: Option<String>,
     pub version: Option<String>,
+    /// appimage: GitHub repo (owner/repo) whose releases `mx update` follows
+    pub repo: Option<String>,
+    /// appimage: release file name, `*` for the version
+    pub asset: Option<String>,
     pub enable: Vec<String>,
     pub matches: Vec<String>,
     /// install system-wide instead of in the app profile
@@ -189,7 +194,10 @@ impl Spec {
                 self.package.as_deref().unwrap_or("default")
             ),
             "flatpak" => self.id.clone().unwrap_or_default(),
-            "appimage" => self.url.clone().unwrap_or_default(),
+            "appimage" => match &self.repo {
+                Some(r) => format!("github:{r} · {}", self.asset.as_deref().unwrap_or("")),
+                None => self.url.clone().unwrap_or_default(),
+            },
             "nixos" => self.enable.join(", "),
             "custom" => format!("packages/custom/{app}.nix"),
             _ => String::new(),
@@ -207,6 +215,8 @@ impl Spec {
             ("url", &self.url),
             ("hash", &self.hash),
             ("version", &self.version),
+            ("repo", &self.repo),
+            ("asset", &self.asset),
         ] {
             if let Some(v) = v {
                 t.insert(k, value(v));
@@ -320,6 +330,8 @@ impl Catalog {
             url: s("url"),
             hash: s("hash"),
             version: s("version"),
+            repo: s("repo"),
+            asset: s("asset"),
             enable: str_array(t.get("enable")),
             matches: str_array(t.get("match")),
             system: t.get("system").and_then(|v| v.as_bool()).unwrap_or(false),

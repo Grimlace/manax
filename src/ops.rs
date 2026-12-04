@@ -1183,6 +1183,30 @@ pub fn rebuild_cmd(ctx: &Ctx, mode: Mode) -> Result<()> {
 }
 
 pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
+    // AppImages with a GitHub source follow its releases; the rest are flake inputs
+    let cat = Catalog::load(ctx.catalog_path())?;
+    let followed: Vec<String> = cat
+        .all_apps()
+        .into_iter()
+        .filter(|a| {
+            let s = cat.spec(a);
+            s.source == "appimage" && s.repo.is_some()
+        })
+        .filter(|a| inputs.is_empty() || inputs.contains(a))
+        .collect();
+    if !followed.is_empty() {
+        update_appimages(ctx, &followed)?;
+    }
+    let named = !inputs.is_empty();
+    let inputs: Vec<String> = inputs
+        .iter()
+        .filter(|i| !followed.contains(i))
+        .cloned()
+        .collect();
+    if named && inputs.is_empty() {
+        return Ok(()); // only AppImages were named
+    }
+    let inputs = inputs.as_slice();
     let lock = ctx.repo.join("flake.lock");
     let old = std::fs::read(&lock).ok();
     step(&format!(
@@ -1344,19 +1368,57 @@ pub fn flatpak_list(ctx: &Ctx) -> Result<()> {
     Ok(())
 }
 
-pub fn appimage_keep(ctx: &Ctx, name: &str, url: &str, profile: Option<String>) -> Result<()> {
+/// New releases for AppImages that follow a GitHub repo: one change for all of them.
+fn update_appimages(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for app in apps {
+        let old = s.cat.spec(app);
+        step(&format!(
+            "checking github:{} for a newer {app}",
+            old.repo.as_deref().unwrap_or("")
+        ));
+        match crate::apsrc::refresh(&old) {
+            Ok(Some(new)) => {
+                s.msg(format!(
+                    "update {app} {} → {}",
+                    old.version.as_deref().unwrap_or("?"),
+                    new.version.as_deref().unwrap_or("?")
+                ));
+                s.cat.set_spec(app, &new);
+            }
+            Ok(None) => note(&format!("{app} is up to date")),
+            Err(e) => warn(&format!("{app}: {e:#}")),
+        }
+    }
+    if s.msgs.is_empty() {
+        return Ok(());
+    }
+    s.finish()
+}
+
+pub fn appimage_keep(
+    ctx: &Ctx,
+    name: &str,
+    source: Option<&str>,
+    profile: Option<String>,
+) -> Result<()> {
     let loose = crate::appimage::find(name);
-    let version = loose
-        .as_ref()
-        .map(|l| l.version.clone())
-        .unwrap_or_default();
     let app = loose
         .as_ref()
         .map(|l| l.name.clone())
         .unwrap_or_else(|| name.to_string());
-    let spec = crate::flake::appimage_spec(url, &version)?;
+    if loose.is_none() && source.is_none() {
+        bail!(
+            "no AppImage '{name}' in ~/AppImages (mx ap ls). For a new one: mx ap keep {name} <owner/repo or URL>"
+        );
+    }
+    let spec = crate::apsrc::spec_for(&app, loose.as_ref(), source)?;
     add_specs(ctx, vec![(app, spec)], profile, |_| Ok(()))?;
-    if let Some(l) = loose {
+    if ctx.no_apply {
+        if loose.is_some() {
+            note("the loose copy stays until you apply (then: mx ap rm <app>)");
+        }
+    } else if let Some(l) = loose {
         crate::appimage::remove(&l)?;
         note(&format!("removed the loose copy {}", l.file.display()));
     }

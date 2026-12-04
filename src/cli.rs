@@ -330,11 +330,15 @@ pub enum AppimageCmd {
         #[arg(long, hide = true)]
         quiet: bool,
     },
-    /// Declare one in the config (downloaded again on a fresh install), then drop the loose file
+    /// Declare one in the config with a source (downloaded again on a fresh install), then
+    /// drop the loose file. A GitHub repo source follows its releases on `mx update`.
+    #[command(visible_alias = "declare")]
     Keep {
+        /// An AppImage in ~/AppImages (see mx ap ls), or a new app name
         name: String,
-        /// Where to download it from
-        url: String,
+        /// owner/repo or a GitHub URL (follows releases), or a download URL (pinned).
+        /// Left out: read from the AppImage's update info, or looked up on GitHub, else asked
+        source: Option<String>,
         #[arg(short, long)]
         profile: Option<String>,
     },

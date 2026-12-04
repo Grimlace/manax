@@ -251,9 +251,24 @@ app installed in `~/.local/bin` are kept pointing at it.
 
 ```sh
 mx ap ls                           # what's there
-mx ap keep some-app <url> -p tools # make it declarative (downloaded again on a new install)
+mx ap keep some-app -p tools       # make it declarative: finds its source, see below
+mx ap keep some-app owner/repo     # ...or say where it comes from
 mx ap remove some-app
 ```
+
+`mx ap keep` (alias `declare`) moves a loose AppImage into the config, so a fresh
+install downloads it again. It needs a source:
+
+| Source | What happens |
+|---|---|
+| left out | read from the update info inside the AppImage, else looked up on GitHub (a repo whose latest release has this same file); in a terminal it confirms, or asks you |
+| `owner/repo`, `github:owner/repo`, a GitHub URL or release download link | the file from its latest release; **`mx update` moves to newer releases** |
+| any other download URL | pinned to that file |
+
+The catalog keeps `repo` and `asset` (the file name, `*` for the version) next to the
+pinned `url`/`hash`, so the config stays reproducible and `mx update` (or
+`mx update some-app`) only changes it when a new release is out.
+
 
 ## Removing manax
 

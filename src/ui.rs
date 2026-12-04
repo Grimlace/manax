@@ -495,6 +495,23 @@ pub fn interactive() -> bool {
     std::io::stdin().is_terminal()
 }
 
+/// A line of text; Enter cancels. Fails without a terminal.
+pub fn ask_line(question: &str) -> anyhow::Result<String> {
+    use std::io::{BufRead, Write};
+    if !interactive() {
+        anyhow::bail!("{question}: no terminal to ask in");
+    }
+    print!("{} {} ", bold(question), dim("[Enter = cancel]"));
+    let _ = std::io::stdout().flush();
+    let mut line = String::new();
+    std::io::stdin().lock().read_line(&mut line)?;
+    let line = line.trim().to_string();
+    if line.is_empty() {
+        anyhow::bail!("cancelled");
+    }
+    Ok(line)
+}
+
 /// y/N question; no terminal = no.
 pub fn confirm(question: &str, default_yes: bool) -> bool {
     use std::io::{BufRead, IsTerminal, Write};

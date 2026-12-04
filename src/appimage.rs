@@ -223,7 +223,7 @@ fn integrate(file: &Path) -> Result<String> {
 }
 
 /// "T3 Code (Beta)" -> "T3 Code"
-fn plain_title(t: &str) -> String {
+pub fn plain_title(t: &str) -> String {
     let mut out = String::new();
     let mut depth = 0;
     for c in t.chars() {
@@ -526,7 +526,7 @@ pub fn ls() {
     println!(
         " {}",
         dim(
-            "● in the app launcher  … not yet (mx ap sync)  ·  mx remove <app>  ·  mx ap keep <app> <url> = declare it in the config"
+            "● in the app launcher  … not yet (mx ap sync)  ·  mx remove <app>  ·  mx ap keep <app> = declare it in the config (finds its source)"
         )
     );
 }

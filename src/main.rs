@@ -1,4 +1,5 @@
 mod appimage;
+mod apsrc;
 mod cli;
 mod ctx;
 mod diff;
@@ -131,8 +132,13 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             cmd: FlatpakCmd::Remove { names },
         } => ops::remove(&ctx, &names),
         Cmd::Appimage {
-            cmd: AppimageCmd::Keep { name, url, profile },
-        } => ops::appimage_keep(&ctx, &name, &url, profile),
+            cmd:
+                AppimageCmd::Keep {
+                    name,
+                    source,
+                    profile,
+                },
+        } => ops::appimage_keep(&ctx, &name, source.as_deref(), profile),
         Cmd::Flatpak { .. } | Cmd::Appimage { .. } | Cmd::Skill { .. } | Cmd::HelpMd => {
             unreachable!()
         }

@@ -68,7 +68,8 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
 | a `.nix` file they wrote, or a local flake dir | `mx flake add ./file.nix` / `mx flake add ./dir` (copied into the repo) |
 | a Flathub app | `mx fk search <words>` → `mx fk add <name or id> -p <profile>` |
 | a NixOS-module app (steam, ...) | `mx add steam --nixos programs.steam.enable -p gaming` |
-| keep a downloaded AppImage for good | `mx ap keep <app> <download-url>` |
+| keep a downloaded AppImage for good | `mx ap keep <app> -p <profile>` (finds the source; else add `owner/repo` or a URL) |
+| update AppImages that follow a GitHub repo | `mx update` or `mx update <app>` |
 | install an app already in the catalog | `mx install <app>` |
 | uninstall but remember it | `mx uninstall <app>` |
 | uninstall and forget it (also non-nix things) | `mx remove <app>` |
