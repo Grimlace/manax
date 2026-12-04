@@ -1,0 +1,216 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+/// Manage NixOS apps by profile.
+///
+/// Every change edits your nixos-config (packages/catalog.toml and
+/// hosts/<host>/packages.toml), rebuilds the system, and commits on success.
+/// If the rebuild fails, the files are put back as they were.
+#[derive(Parser)]
+#[command(name = "pkg", version, max_term_width = 100)]
+pub struct Cli {
+    /// nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/pkg/config.toml]
+    #[arg(long, global = true, env = "PKG_REPO", value_name = "DIR")]
+    pub repo: Option<PathBuf>,
+
+    /// Host in hosts/<name> [default: this machine's hostname]
+    #[arg(long, global = true, env = "PKG_HOST", value_name = "NAME")]
+    pub host: Option<String>,
+
+    /// Only edit the config; apply later with `pkg rebuild`
+    #[arg(short = 'n', long, global = true)]
+    pub no_apply: bool,
+
+    #[command(subcommand)]
+    pub cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+pub enum Cmd {
+    /// List profiles and their apps, or one profile in detail
+    #[command(visible_alias = "ls")]
+    List {
+        /// Profile to show in full (`none` = apps without a profile)
+        profile: Option<String>,
+        /// Only installed apps
+        #[arg(short, long)]
+        installed: bool,
+    },
+
+    /// Add an app to the catalog and install it (also: adopt an unprofiled app)
+    #[command(visible_alias = "adopt")]
+    Add(AddArgs),
+
+    /// Install apps already in the catalog
+    #[command(visible_alias = "i")]
+    Install {
+        #[arg(required = true)]
+        apps: Vec<String>,
+    },
+
+    /// Uninstall apps but keep them in the catalog
+    #[command(visible_aliases = ["uninstall", "remove"])]
+    Rm {
+        #[arg(required = true)]
+        apps: Vec<String>,
+    },
+
+    /// Uninstall apps and delete them from the catalog
+    Forget {
+        #[arg(required = true)]
+        apps: Vec<String>,
+    },
+
+    /// Move an app to another profile (`none` = no profile); never changes what's installed
+    Mv { app: String, profile: String },
+
+    /// Turn profiles on: installs their apps (except ones you removed)
+    Enable {
+        #[arg(required = true)]
+        profiles: Vec<String>,
+    },
+
+    /// Turn profiles off: uninstalls their apps
+    Disable {
+        #[arg(required = true)]
+        profiles: Vec<String>,
+        /// Apps of these profiles to keep installed
+        #[arg(long, value_delimiter = ',', value_name = "APP,..")]
+        keep: Vec<String>,
+    },
+
+    /// Create or delete profiles
+    Profile {
+        #[command(subcommand)]
+        cmd: ProfileCmd,
+    },
+
+    /// Details about one app
+    Info { app: String },
+
+    /// Search nixpkgs (the same revision your system uses)
+    #[command(visible_alias = "s")]
+    Search {
+        #[arg(required = true)]
+        query: Vec<String>,
+    },
+
+    /// Open a shell with apps without installing them
+    Try {
+        #[arg(required = true)]
+        apps: Vec<String>,
+    },
+
+    /// Hide things from the no-profile list (or show them again with --undo)
+    Ignore {
+        #[arg(required = true)]
+        names: Vec<String>,
+        #[arg(long)]
+        undo: bool,
+    },
+
+    /// Rebuild the system from the config
+    #[command(visible_alias = "r")]
+    Rebuild {
+        #[arg(value_enum, default_value_t = Mode::Switch)]
+        mode: Mode,
+    },
+
+    /// Update flake inputs (all, or the ones named) and rebuild
+    #[command(visible_alias = "up")]
+    Update { inputs: Vec<String> },
+
+    /// Revert the last pkg change and rebuild
+    Undo,
+
+    /// Print shell completions
+    Completions { shell: CompShell },
+
+    /// Names for shell completion
+    #[command(name = "__names", hide = true)]
+    Names { kind: NameKind },
+}
+
+#[derive(Args)]
+pub struct AddArgs {
+    /// App name (for nixpkgs apps: the attribute, e.g. `obs-studio`)
+    pub app: String,
+
+    /// Profile to put it in (created if it doesn't exist)
+    #[arg(short, long)]
+    pub profile: Option<String>,
+
+    /// nixpkgs attribute when it differs from the name, e.g. `wineWow64Packages.staging`
+    #[arg(long, value_name = "ATTR", group = "src")]
+    pub attr: Option<String>,
+
+    /// From a flake: adds it to flake.nix inputs (e.g. github:owner/repo)
+    #[arg(long, value_name = "URL", group = "src")]
+    pub flake: Option<String>,
+
+    /// From a flake input already in flake.nix
+    #[arg(long, value_name = "NAME", group = "src")]
+    pub input: Option<String>,
+
+    /// Package of the flake [default: default]
+    #[arg(long, value_name = "ATTR")]
+    pub package: Option<String>,
+
+    /// Flatpak app id, e.g. org.vinegarhq.Sober
+    #[arg(long, value_name = "ID", group = "src")]
+    pub flatpak: Option<String>,
+
+    /// AppImage download URL
+    #[arg(long, value_name = "URL", group = "src")]
+    pub appimage: Option<String>,
+
+    /// AppImage version label
+    #[arg(long, requires = "appimage")]
+    pub version: Option<String>,
+
+    /// A NixOS option to enable instead of a package, e.g. programs.steam.enable (repeatable)
+    #[arg(long = "nixos", value_name = "OPTION", group = "src")]
+    pub nixos: Vec<String>,
+
+    /// Package built by packages/custom/<app>.nix
+    #[arg(long, group = "src")]
+    pub custom: bool,
+}
+
+#[derive(Subcommand)]
+pub enum ProfileCmd {
+    /// Create a profile
+    Add {
+        name: String,
+        #[arg(short, long)]
+        description: Option<String>,
+    },
+    /// Delete a profile; its apps stay in the catalog without a profile
+    Rm { name: String },
+}
+
+#[derive(ValueEnum, Clone, Copy, PartialEq)]
+pub enum Mode {
+    /// Build and activate now, and boot into it
+    Switch,
+    /// Activate on next boot
+    Boot,
+    /// Activate now, but don't boot into it
+    Test,
+    /// Only build (no sudo), to check it works
+    Build,
+}
+
+#[derive(ValueEnum, Clone, Copy)]
+pub enum CompShell {
+    Bash,
+    Fish,
+    Zsh,
+    Nushell,
+}
+
+#[derive(ValueEnum, Clone, Copy)]
+pub enum NameKind {
+    Apps,
+    Profiles,
+}

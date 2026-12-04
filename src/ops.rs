@@ -1,0 +1,624 @@
+//! The commands. Changing ones go through a Session: edit files -> rebuild -> commit on
+//! success, or put every file back if the rebuild fails, so config and system always agree.
+use crate::cli::{AddArgs, Mode};
+use crate::ctx::Ctx;
+use crate::files::{Catalog, HostCfg, Spec};
+use crate::scan;
+use crate::sys::{self, Running, capture, git, nix, run};
+use crate::ui::{self, Status, bold, dim, green, note, step, warn};
+use anyhow::{Context, Result, bail};
+use comfy_table::Cell;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+pub struct Session<'a> {
+    ctx: &'a Ctx,
+    pub cat: Catalog,
+    pub host: HostCfg,
+    /// other files this change touches (flake.nix, flake.lock), with their old contents
+    others: Vec<(PathBuf, Option<Vec<u8>>)>,
+    msgs: Vec<String>,
+    rebuild: bool,
+}
+
+impl<'a> Session<'a> {
+    pub fn open(ctx: &'a Ctx) -> Result<Self> {
+        Ok(Session {
+            ctx,
+            cat: Catalog::load(ctx.catalog_path())?,
+            host: HostCfg::load(ctx.host_path())?,
+            others: vec![],
+            msgs: vec![],
+            rebuild: true,
+        })
+    }
+
+    fn msg(&mut self, m: impl Into<String>) {
+        self.msgs.push(m.into());
+    }
+
+    fn touch(&mut self, path: PathBuf) {
+        if !self.others.iter().any(|(p, _)| *p == path) {
+            let old = std::fs::read(&path).ok();
+            self.others.push((path, old));
+        }
+    }
+
+    fn restore(&self) {
+        let _ = self.cat.0.restore();
+        let _ = self.host.0.restore();
+        for (p, old) in &self.others {
+            match old {
+                Some(bytes) => {
+                    let _ = std::fs::write(p, bytes);
+                }
+                None => {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+    }
+
+    /// Save, rebuild, commit. On a failed rebuild every file goes back to how it was.
+    pub fn finish(self) -> Result<()> {
+        let mut files: Vec<PathBuf> = vec![];
+        if self.cat.0.save()? {
+            files.push(self.cat.0.path.clone());
+        }
+        if self.host.0.save()? {
+            files.push(self.host.0.path.clone());
+        }
+        for (p, old) in &self.others {
+            if std::fs::read(p).ok() != *old {
+                files.push(p.clone());
+            }
+        }
+        if files.is_empty() {
+            note("nothing to change");
+            return Ok(());
+        }
+        // A flake only sees files git knows about.
+        let rel: Vec<&Path> = files.iter().map(|f| self.ctx.rel(f)).collect();
+        capture(git(&self.ctx.repo).arg("add").arg("--").args(&rel))?;
+        let message = format!("pkg: {}", self.msgs.join("; "));
+
+        if self.ctx.no_apply {
+            step(&format!("saved ({}); apply with: pkg rebuild", self.msgs.join("; ")));
+            return Ok(());
+        }
+        if self.rebuild
+            && let Err(e) = rebuild(self.ctx, Mode::Switch)
+        {
+            self.restore();
+            let _ = capture(git(&self.ctx.repo).arg("add").arg("-A").arg("--").args(&rel));
+            bail!("{e:#}\nnothing changed: the config files were put back");
+        }
+        commit(self.ctx, &rel, &message)?;
+        println!("{} {}", green("✓"), self.msgs.join("; "));
+        Ok(())
+    }
+}
+
+fn commit(ctx: &Ctx, files: &[&Path], message: &str) -> Result<()> {
+    let staged = capture(git(&ctx.repo).args(["diff", "--cached", "--name-only", "--"]).args(files))?;
+    if staged.trim().is_empty() {
+        return Ok(());
+    }
+    capture(git(&ctx.repo).args(["commit", "-q", "-m", message, "--"]).args(files)).context("git commit")?;
+    note(&format!("committed in {}: {message}", ctx.repo.display()));
+    Ok(())
+}
+
+pub fn rebuild(ctx: &Ctx, mode: Mode) -> Result<()> {
+    let verb = match mode {
+        Mode::Switch => "switch",
+        Mode::Boot => "boot",
+        Mode::Test => "test",
+        Mode::Build => "build",
+    };
+    if mode == Mode::Build {
+        step(&format!("building {} (no switch)", ctx.host));
+        let attr = format!("{}.config.system.build.toplevel", ctx.flake_attr());
+        return run(nix().args(["build", "--no-link", "--print-out-paths", &attr]));
+    }
+    step(&format!("rebuilding {} ({verb})", ctx.host));
+    if sys::have("nh") {
+        run(Command::new("nh").args(["os", verb]).arg(&ctx.repo).args(["-H", &ctx.host]))
+    } else {
+        let flake = format!("{}#{}", ctx.repo.display(), ctx.host);
+        run(Command::new("sudo").args(["nixos-rebuild", verb, "--flake", &flake]))
+    }
+}
+
+// ---------- read-only ----------
+
+pub fn list(ctx: &Ctx, profile: Option<String>, installed: bool) -> Result<()> {
+    let s = Session::open(ctx)?;
+    let running = Running::load();
+    if !running.known {
+        ui::warn("the running system wasn't built with pkg yet; showing what the config says (run `pkg rebuild`)");
+    }
+    match profile.as_deref() {
+        None => {
+            let strays = scan::strays(&s.cat, &s.host, &running);
+            ui::overview(&s.cat, &s.host, &running, &strays, installed);
+        }
+        Some("none" | "no-profile") => {
+            let apps = s.cat.unprofiled();
+            if !apps.is_empty() {
+                println!(" {}  {}", bold("no-profile"), dim("in the catalog but not in a profile"));
+                ui::profile_table(&s.cat, &s.host, &running, &apps, installed);
+                println!();
+            }
+            println!(" {}  {}", bold("outside pkg"), dim("installed some other way"));
+            ui::strays_table(&scan::strays(&s.cat, &s.host, &running));
+        }
+        Some(p) => {
+            if !s.cat.has_profile(p) {
+                bail!("no profile '{p}'. Profiles: {}", s.cat.profiles().join(", "));
+            }
+            let state = if s.host.profile_on(p) { green("on") } else { dim("off") };
+            println!(" {}  {state}  {}", bold(p), dim(&s.cat.description(p).unwrap_or_default()));
+            ui::profile_table(&s.cat, &s.host, &running, &s.cat.profile_apps(p), installed);
+        }
+    }
+    Ok(())
+}
+
+pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
+    let s = Session::open(ctx)?;
+    let running = Running::load();
+    if !s.cat.has_app(app) {
+        let strays = scan::strays(&s.cat, &s.host, &running);
+        if let Some(st) = strays.iter().find(|x| x.name == app) {
+            println!("{} is installed outside pkg ({}): {}", bold(app), st.kind, st.detail);
+            print_declared_in(ctx, app);
+            println!("adopt it: pkg add {app} -p <profile>");
+            return Ok(());
+        }
+        bail!("'{app}' isn't in the catalog. Search nixpkgs: pkg search {app}");
+    }
+    let spec = s.cat.spec(app);
+    let st = Status::of(&s.cat, &s.host, &running, app);
+    let run = running.apps.get(app);
+    let row = |k: &str, v: String| println!("  {:<12} {v}", dim(k));
+    println!("{} {}", st.icon(), bold(app));
+    row(
+        "profile",
+        match s.cat.profile_of(app) {
+            Some(p) => format!("{p} ({})", if s.host.profile_on(&p) { "on" } else { "off" }),
+            None => "none".into(),
+        },
+    );
+    row(
+        "status",
+        match st {
+            Status::Installed => "installed",
+            Status::NotInstalled => "not installed",
+            Status::WillInstall => "installs on next rebuild",
+            Status::WillRemove => "removed on next rebuild",
+        }
+        .into(),
+    );
+    row("source", spec.source.clone());
+    row("from", spec.origin(app));
+    if let Some(r) = run {
+        if let Some(v) = r.version.clone().filter(|v| !v.is_empty()) {
+            row("version", v);
+        }
+        if let Some(p) = &r.path {
+            row("path", p.clone());
+            if let Some(n) = sys::closure_sizes(std::slice::from_ref(p)).get(p) {
+                row("size", sys::human_size(*n));
+            }
+        }
+    }
+    if spec.source == "nixpkgs" {
+        let attr = spec.attr.clone().unwrap_or_else(|| app.to_string());
+        let base = format!("{}.pkgs.{attr}.meta", ctx.flake_attr());
+        if let Ok(d) = capture(nix().args(["eval", "--raw", &format!("{base}.description")])) {
+            row("about", d);
+        }
+        if let Ok(h) = capture(nix().args(["eval", "--raw", &format!("{base}.homepage")])) {
+            row("homepage", h);
+        }
+    }
+    print_declared_in(ctx, app);
+    Ok(())
+}
+
+/// Mentions of an app in the repo's .nix files (outside pkg's own files).
+fn print_declared_in(ctx: &Ctx, app: &str) {
+    if let Ok(out) = capture(git(&ctx.repo).args(["grep", "-n", "-w", "-F", app, "--", "*.nix"])) {
+        let hits: Vec<&str> = out.lines().filter(|l| !l.starts_with("packages/")).take(5).collect();
+        if !hits.is_empty() {
+            println!("  {:<12} {}", dim("also in"), hits.join("\n               "));
+        }
+    }
+}
+
+pub fn search(ctx: &Ctx, query: &[String]) -> Result<()> {
+    let s = Session::open(ctx)?;
+    let running = Running::load();
+    step("searching nixpkgs (your system's revision)");
+    let out = capture(nix().args(["search", "--json", "--inputs-from"]).arg(&ctx.repo).arg("nixpkgs").args(query))
+        .context("nix search")?;
+    let json: serde_json::Value = serde_json::from_str(&out)?;
+    let Some(obj) = json.as_object() else { bail!("unexpected nix search output") };
+    let mut hits: Vec<(String, String, String)> = obj
+        .iter()
+        .map(|(k, v)| {
+            let attr = k.splitn(3, '.').nth(2).unwrap_or(k).to_string();
+            (attr, v["version"].as_str().unwrap_or("").to_string(), v["description"].as_str().unwrap_or("").to_string())
+        })
+        .collect();
+    let q = query.join(" ").to_lowercase();
+    hits.sort_by_key(|(a, _, _)| (a.to_lowercase() != q, !a.to_lowercase().starts_with(&q), a.len(), a.clone()));
+    let total = hits.len();
+    let mut t = ui::new_table(&["", "attr", "version", "description"]);
+    for (attr, ver, desc) in hits.iter().take(30) {
+        let mark = if s.cat.has_app(attr) { ui::status_cell(Status::of(&s.cat, &s.host, &running, attr)) } else { Cell::new("") };
+        t.add_row(vec![mark, Cell::new(attr), Cell::new(ver), Cell::new(ui::truncate(desc, 70))]);
+    }
+    println!("{t}");
+    if total > 30 {
+        note(&format!("showing 30 of {total}; be more specific"));
+    }
+    note("install: pkg add <attr> -p <profile>   ·   try first: pkg try <attr>");
+    Ok(())
+}
+
+pub fn try_apps(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    let s = Session::open(ctx)?;
+    // --inputs-from: `nixpkgs`, `helium`, ... mean your nixos-config's locked inputs
+    let refs: Vec<String> = apps
+        .iter()
+        .map(|a| {
+            let spec = s.cat.spec(a);
+            match spec.source.as_str() {
+                "flake" => format!("{}#{}", spec.input.as_deref().unwrap_or(a), spec.package.as_deref().unwrap_or("default")),
+                _ => format!("nixpkgs#{}", spec.attr.unwrap_or_else(|| a.clone())),
+            }
+        })
+        .collect();
+    step(&format!("temporary shell with {} (exit to leave; nothing is installed)", apps.join(", ")));
+    run(nix().args(["shell", "--impure", "--inputs-from"]).arg(&ctx.repo).args(&refs).env("NIXPKGS_ALLOW_UNFREE", "1"))
+}
+
+pub fn names(ctx: &Ctx, apps: bool) -> Result<()> {
+    let cat = Catalog::load(ctx.catalog_path())?;
+    for n in if apps { cat.all_apps() } else { cat.profiles() } {
+        println!("{n}");
+    }
+    Ok(())
+}
+
+// ---------- changes ----------
+
+pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    let app = a.app.as_str();
+    let exists = s.cat.has_app(app);
+    let has_source_flag = a.attr.is_some()
+        || a.flake.is_some()
+        || a.input.is_some()
+        || a.flatpak.is_some()
+        || a.appimage.is_some()
+        || !a.nixos.is_empty()
+        || a.custom;
+
+    if exists && let (Some(p), Some(cur)) = (&a.profile, s.cat.profile_of(app))
+        && *p != cur
+    {
+        bail!("{app} is already in profile '{cur}'. Move it with: pkg mv {app} {p}");
+    }
+
+    // Where it comes from
+    let mut spec = if exists { s.cat.spec(app) } else { Spec::nixpkgs() };
+    if has_source_flag || !exists {
+        spec = Spec::nixpkgs();
+        if let Some(url) = &a.flake {
+            let input = a.input.clone().unwrap_or_else(|| app.to_string());
+            add_flake_input(&mut s, &input, url)?;
+            spec.source = "flake".into();
+            spec.input = Some(input);
+            spec.package = a.package.clone();
+        } else if let Some(input) = &a.input {
+            spec.source = "flake".into();
+            spec.input = Some(input.clone());
+            spec.package = a.package.clone();
+        } else if let Some(id) = &a.flatpak {
+            spec.source = "flatpak".into();
+            spec.id = Some(id.clone());
+            let flake = std::fs::read_to_string(ctx.repo.join("flake.nix")).unwrap_or_default();
+            if !flake.contains("nix-flatpak") {
+                warn("flatpaks need nix-flatpak's NixOS module in flake.nix (github:gmodena/nix-flatpak)");
+            }
+        } else if let Some(url) = &a.appimage {
+            step(&format!("downloading {url} to get its hash"));
+            let out = capture(nix().args(["store", "prefetch-file", "--json", url]))?;
+            let json: serde_json::Value = serde_json::from_str(&out)?;
+            spec.source = "appimage".into();
+            spec.url = Some(url.clone());
+            spec.hash = json["hash"].as_str().map(String::from);
+            spec.version = a.version.clone();
+        } else if !a.nixos.is_empty() {
+            spec.source = "nixos".into();
+            spec.enable = a.nixos.clone();
+            spec.matches = vec![app.to_string()];
+        } else if a.custom {
+            let path = ctx.custom_path(app);
+            if !path.exists() {
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                std::fs::write(
+                    &path,
+                    format!("# Built by pkg for the `{app}` app. Return a package (derivation).\n{{ pkgs, lib, inputs, ... }}:\npkgs.{app}\n"),
+                )?;
+                bail!("created {}: edit it, then run this command again", ctx.rel(&path).display());
+            }
+            spec.source = "custom".into();
+            s.touch(path);
+        } else {
+            spec.attr = a.attr.clone();
+        }
+    }
+
+    if spec.source == "nixpkgs" {
+        let attr = spec.attr.clone().unwrap_or_else(|| app.to_string());
+        let expr = format!("{}.pkgs.{attr}.name", ctx.flake_attr());
+        if capture(nix().args(["eval", "--raw", &expr])).is_err() {
+            bail!("'{attr}' isn't in nixpkgs. Find the right name with: pkg search {app}");
+        }
+    }
+
+    if let Some(p) = &a.profile
+        && !s.cat.has_profile(p)
+    {
+        s.cat.add_profile(p, None)?;
+        s.host.add("profiles", p);
+        note(&format!("new profile '{p}' (on)"));
+    }
+    if !exists || a.profile.is_some() {
+        s.cat.set_profile(app, a.profile.as_deref())?;
+    }
+    if spec.source != "nixpkgs" || spec.attr.is_some() || has_source_flag {
+        s.cat.set_spec(app, &spec);
+    }
+    let was = s.host.wants(&s.cat, app);
+    s.host.set_wanted(&s.cat, app, true);
+    let where_ = a.profile.clone().or_else(|| s.cat.profile_of(app)).unwrap_or_else(|| "no profile".into());
+    s.msg(if exists && was { format!("update {app}") } else { format!("install {app} ({where_})") });
+
+    print_declared_in(ctx, app);
+    s.finish()
+}
+
+fn add_flake_input(s: &mut Session, name: &str, url: &str) -> Result<()> {
+    let path = s.ctx.repo.join("flake.nix");
+    let text = std::fs::read_to_string(&path)?;
+    if text.contains(&format!("{name}.url")) || text.contains(&format!("{name} = {{")) {
+        note(&format!("flake input '{name}' already exists; using it"));
+        return Ok(());
+    }
+    let marker = text
+        .lines()
+        .position(|l| l.contains("pkg:inputs"))
+        .context("flake.nix has no `# pkg:inputs` marker line inside `inputs = { ... }`; add one where pkg should put new inputs")?;
+    let mut lines: Vec<String> = text.lines().map(String::from).collect();
+    let indent: String = lines[marker].chars().take_while(|c| c.is_whitespace()).collect();
+    lines.insert(marker + 1, format!("{indent}{name}.url = \"{url}\";"));
+    s.touch(path.clone());
+    s.touch(s.ctx.repo.join("flake.lock"));
+    std::fs::write(&path, lines.join("\n") + "\n")?;
+    step(&format!("locking new flake input {name}"));
+    if let Err(e) = run(nix().args(["flake", "lock"]).arg(&s.ctx.repo)) {
+        s.restore();
+        return Err(e);
+    }
+    Ok(())
+}
+
+pub fn install(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for app in apps {
+        if !s.cat.has_app(app) {
+            bail!("'{app}' isn't in the catalog. Add it: pkg add {app} -p <profile>");
+        }
+        if s.host.wants(&s.cat, app) {
+            note(&format!("{app} is already installed"));
+            continue;
+        }
+        s.host.set_wanted(&s.cat, app, true);
+        s.msg(format!("install {app}"));
+    }
+    s.finish()
+}
+
+pub fn rm(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for app in apps {
+        if !s.cat.has_app(app) {
+            let strays = scan::strays(&s.cat, &s.host, &Running::load());
+            match strays.iter().find(|x| x.name == *app) {
+                Some(st) => bail!(
+                    "{app} wasn't installed by pkg ({}: {}). Remove it there{}",
+                    st.kind,
+                    st.detail,
+                    if st.kind == "flatpak" { format!(": flatpak uninstall {app}") } else { String::new() }
+                ),
+                None => bail!("'{app}' isn't in the catalog"),
+            }
+        }
+        if !s.host.wants(&s.cat, app) {
+            note(&format!("{app} isn't installed"));
+            continue;
+        }
+        s.host.set_wanted(&s.cat, app, false);
+        s.msg(format!("remove {app}"));
+    }
+    s.finish()
+}
+
+pub fn forget(ctx: &Ctx, apps: &[String]) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for app in apps {
+        if !s.cat.has_app(app) {
+            bail!("'{app}' isn't in the catalog");
+        }
+        let spec = s.cat.spec(app);
+        s.host.forget(app);
+        s.cat.forget(app);
+        s.msg(format!("forget {app}"));
+        if spec.source == "flake" {
+            note(&format!("the flake input '{}' stays in flake.nix", spec.input.as_deref().unwrap_or(app)));
+        }
+    }
+    s.finish()
+}
+
+pub fn mv(ctx: &Ctx, app: &str, profile: &str) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    if !s.cat.has_app(app) {
+        bail!("'{app}' isn't in the catalog");
+    }
+    let target = if profile == "none" { None } else { Some(profile) };
+    let before = s.host.wants(&s.cat, app);
+    s.cat.set_profile(app, target)?;
+    s.host.forget(app);
+    s.host.set_wanted(&s.cat, app, before);
+    s.msg(format!("move {app} to {profile}"));
+    s.rebuild = false; // what's installed doesn't change
+    s.finish()
+}
+
+pub fn enable(ctx: &Ctx, profiles: &[String], on: bool, keep: &[String]) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for p in profiles {
+        if !s.cat.has_profile(p) {
+            bail!("no profile '{p}'. Profiles: {}", s.cat.profiles().join(", "));
+        }
+        if on {
+            if s.host.add("profiles", p) {
+                s.msg(format!("enable {p}"));
+            }
+        } else if s.host.remove("profiles", p) {
+            s.msg(format!("disable {p}"));
+        }
+    }
+    for app in keep {
+        let p = s.cat.profile_of(app);
+        if !p.as_ref().is_some_and(|p| profiles.contains(p)) {
+            bail!("--keep {app}: it isn't in {}", profiles.join(", "));
+        }
+        s.host.remove("removed", app);
+        s.host.add("extra", app);
+        s.msg(format!("keep {app}"));
+    }
+    s.finish()
+}
+
+pub fn profile_add(ctx: &Ctx, name: &str, description: Option<&str>) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    s.cat.add_profile(name, description)?;
+    s.host.add("profiles", name);
+    s.msg(format!("new profile {name}"));
+    s.rebuild = false;
+    s.finish()
+}
+
+pub fn profile_rm(ctx: &Ctx, name: &str) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    let apps = s.cat.profile_apps(name);
+    let wanted: Vec<bool> = apps.iter().map(|a| s.host.wants(&s.cat, a)).collect();
+    s.cat.remove_profile(name)?;
+    s.host.remove("profiles", name);
+    for (a, w) in apps.iter().zip(wanted) {
+        s.host.forget(a);
+        s.host.set_wanted(&s.cat, a, w);
+    }
+    s.msg(format!("delete profile {name}"));
+    s.rebuild = false;
+    if !apps.is_empty() {
+        note(&format!("its apps stay in the catalog without a profile: {}", apps.join(", ")));
+    }
+    s.finish()
+}
+
+pub fn ignore(ctx: &Ctx, names: &[String], undo: bool) -> Result<()> {
+    let mut s = Session::open(ctx)?;
+    for n in names {
+        let changed = if undo { s.host.remove("ignore", n) } else { s.host.add("ignore", n) };
+        if changed {
+            s.msg(format!("{} {n}", if undo { "unignore" } else { "ignore" }));
+        }
+    }
+    s.rebuild = false;
+    s.finish()
+}
+
+/// `pkg rebuild`: apply the config as it is, then commit pkg's files if they changed.
+pub fn rebuild_cmd(ctx: &Ctx, mode: Mode) -> Result<()> {
+    rebuild(ctx, mode)?;
+    if mode == Mode::Build {
+        return Ok(());
+    }
+    let files = [ctx.catalog_path(), ctx.host_path(), ctx.repo.join("packages/custom")];
+    let rel: Vec<&Path> = files.iter().filter(|f| f.exists()).map(|f| ctx.rel(f)).collect();
+    capture(git(&ctx.repo).arg("add").arg("--").args(&rel))?;
+    commit(ctx, &rel, "pkg: apply package changes")?;
+    println!("{} system matches the config", green("✓"));
+    Ok(())
+}
+
+pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
+    let lock = ctx.repo.join("flake.lock");
+    let old = std::fs::read(&lock).ok();
+    step(&format!("updating {}", if inputs.is_empty() { "all flake inputs".to_string() } else { inputs.join(", ") }));
+    run(nix().args(["flake", "update"]).args(inputs).arg("--flake").arg(&ctx.repo))?;
+    if std::fs::read(&lock).ok() == old {
+        note("already up to date");
+        return Ok(());
+    }
+    if ctx.no_apply {
+        step("flake.lock updated; apply with: pkg rebuild");
+        return Ok(());
+    }
+    if let Err(e) = rebuild(ctx, Mode::Switch) {
+        if let Some(bytes) = old {
+            std::fs::write(&lock, bytes)?;
+        }
+        bail!("{e:#}\nnothing changed: flake.lock was put back");
+    }
+    let msg = format!("pkg: update {}", if inputs.is_empty() { "all inputs".to_string() } else { inputs.join(", ") });
+    commit(ctx, &[Path::new("flake.lock")], &msg).or_else(|_| {
+        capture(git(&ctx.repo).args(["add", "flake.lock"]))?;
+        commit(ctx, &[Path::new("flake.lock")], &msg)
+    })?;
+    println!("{} updated", green("✓"));
+    Ok(())
+}
+
+pub fn undo(ctx: &Ctx) -> Result<()> {
+    let out = capture(git(&ctx.repo).args(["log", "-1", "--format=%H%x09%s", "--grep=^pkg: "]))?;
+    let Some((sha, subject)) = out.trim().split_once('\t') else { bail!("no pkg change to undo") };
+    let files = capture(git(&ctx.repo).args(["show", "--name-only", "--format=", sha]))?;
+    let files: Vec<&str> = files.lines().filter(|l| !l.is_empty()).collect();
+    let dirty = capture(git(&ctx.repo).args(["status", "--porcelain", "--"]).args(&files))?;
+    if !dirty.trim().is_empty() {
+        bail!("these files have uncommitted changes, commit or discard them first:\n{dirty}");
+    }
+    step(&format!("undoing: {subject}"));
+    run(git(&ctx.repo).args(["revert", "--no-commit", sha]))?;
+    if ctx.no_apply {
+        capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("pkg: undo \"{subject}\"")]))?;
+        step("reverted in the config; apply with: pkg rebuild");
+        return Ok(());
+    }
+    if let Err(e) = rebuild(ctx, Mode::Switch) {
+        let _ = capture(git(&ctx.repo).args(["revert", "--abort"]));
+        bail!("{e:#}\nnothing changed: the revert was aborted");
+    }
+    capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("pkg: undo \"{subject}\"")]))?;
+    println!("{} undone: {subject}", green("✓"));
+    Ok(())
+}
