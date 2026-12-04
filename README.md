@@ -33,6 +33,19 @@ Both TOML files are fine to edit by hand; `pkg` keeps your comments and layout.
 
 An app is installed when its profile is on and it isn't in `removed`, or when it's in `extra`.
 
+## Where apps go: fast changes without sudo
+
+Ordinary apps (nixpkgs, flakes, AppImages, custom) live in your own Nix profile,
+`~/.local/state/nix/profiles/pkg`, which the NixOS module puts on PATH and in menus.
+Adding or removing one only evaluates and builds that profile: a few seconds, no sudo,
+no system rebuild, and it prints what was added or removed.
+
+Apps that need NixOS (`source = "nixos"`, e.g. steam), flatpaks, and apps marked
+`system = true` (`pkg add <app> --system`, e.g. nautilus, which other services start
+over D-Bus) go into the system, so changing those runs a full rebuild with sudo.
+`pkg` works out which one a change needs. `pkg rebuild` does both;
+`pkg rebuild apps` only the profile.
+
 ## Commands
 
 ```sh
@@ -54,7 +67,7 @@ pkg disable <profile>... [--keep app,app]
 pkg profile add <name> [-d text] | pkg profile rm <name>
 pkg ignore <name>... [--undo]    # hide strays from the no-profile list
 
-pkg rebuild [switch|boot|test|build]
+pkg rebuild [switch|boot|test|build|apps]
 pkg update [input...]            # nix flake update + rebuild (lock restored on failure)
 pkg undo                         # revert the last pkg commit + rebuild
 
@@ -81,6 +94,17 @@ nix-flatpak.nixosModules.nix-flatpak
   host = ./hosts/${name}/packages.toml;
   inherit inputs;
 })
+```
+
+and as a flake output, the app profile `pkg` builds without sudo:
+
+```nix
+pkgApps = nixpkgs.lib.genAttrs hosts (name: pkg.lib.appsEnv {
+  inherit (nixosConfigurations.${name}) pkgs;
+  catalog = ./packages/catalog.toml;
+  host = ./hosts/${name}/packages.toml;
+  inherit inputs;
+});
 ```
 
 The module installs the selected apps plus `pkg` and `nh`, adds shell completions for
