@@ -16,6 +16,10 @@
       # Built with the system's own nixpkgs, so pkg adds no second nixpkgs.
       lib.module = args: import ./nix/module.nix (args // { src = self; });
 
+      # The user profile with ordinary apps (built by `pkg`, no sudo). In nixos-config:
+      #   pkgApps.<host> = pkg.lib.appsEnv { pkgs = nixosConfigurations.<host>.pkgs; catalog = ...; host = ...; inherit inputs; };
+      lib.appsEnv = args: import ./nix/apps.nix args;
+
       devShells = forAll (pkgs: {
         default = pkgs.mkShell {
           packages = with pkgs; [ cargo rustc rustfmt clippy rust-analyzer ];

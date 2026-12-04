@@ -89,8 +89,16 @@ impl<'a> Session<'a> {
             ));
             return Ok(());
         }
+        // Only the app profile changed? Then skip the system rebuild (no sudo).
+        let scope = if self.host.system_key(&self.cat)
+            == self.host.before().system_key(&self.cat.before())
+        {
+            Scope::Apps
+        } else {
+            Scope::All
+        };
         if self.rebuild
-            && let Err(e) = rebuild(self.ctx, Mode::Switch)
+            && let Err(e) = apply(self.ctx, Mode::Switch, scope)
         {
             self.restore();
             let _ = capture(
@@ -127,9 +135,95 @@ fn commit(ctx: &Ctx, files: &[&Path], message: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn rebuild(ctx: &Ctx, mode: Mode) -> Result<()> {
+/// What a change needs rebuilt.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Scope {
+    /// only the app profile: evaluates just the apps, no sudo, seconds
+    Apps,
+    /// app profile, then the whole system
+    All,
+}
+
+/// Bring the app profile and (if needed) the system in line with the config.
+/// If the system part fails before going live, the app profile is rolled back too.
+pub fn apply(ctx: &Ctx, mode: Mode, scope: Scope) -> Result<()> {
+    let profile = sys::apps_profile();
+    let apps_before = std::fs::read_link(&profile)
+        .ok()
+        .map(|p| resolve_link(&profile, p));
+    build_apps(ctx, mode)?;
+    if scope == Scope::Apps || mode == Mode::Apps {
+        return Ok(());
+    }
+    if let Err(e) = rebuild_system(ctx, mode) {
+        if mode != Mode::Build
+            && let Some(old) = apps_before
+            && std::fs::read_link(&profile)
+                .ok()
+                .map(|p| resolve_link(&profile, p))
+                != Some(old.clone())
+        {
+            let _ = capture(
+                nix()
+                    .arg("build")
+                    .arg("--no-link")
+                    .arg("--profile")
+                    .arg(&profile)
+                    .arg(&old),
+            );
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Profile links are relative (pkg -> pkg-12-link -> /nix/store/...): follow them.
+fn resolve_link(link: &Path, target: PathBuf) -> PathBuf {
+    let full = if target.is_absolute() {
+        target
+    } else {
+        link.parent().unwrap_or(Path::new("/")).join(target)
+    };
+    std::fs::canonicalize(&full).unwrap_or(full)
+}
+
+fn build_apps(ctx: &Ctx, mode: Mode) -> Result<()> {
+    let attr = format!("{}#pkgApps.{}", ctx.repo.display(), ctx.host);
+    if mode == Mode::Build {
+        step("building apps (no switch)");
+        return run(nix().args(["build", "--no-link", "--print-out-paths", &attr]));
+    }
+    step("updating apps (no sudo)");
+    let profile = sys::apps_profile();
+    if let Some(dir) = profile.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let before = std::fs::read_link(&profile)
+        .ok()
+        .map(|p| resolve_link(&profile, p));
+    run(nix()
+        .arg("build")
+        .arg("--no-link")
+        .arg("--profile")
+        .arg(&profile)
+        .arg(&attr))?;
+    let after = std::fs::read_link(&profile)
+        .ok()
+        .map(|p| resolve_link(&profile, p));
+    match (before, after) {
+        (Some(b), Some(a)) if a != b => {
+            // What was added / removed, with versions and sizes
+            let _ = run(nix().args(["store", "diff-closures"]).arg(&b).arg(&a));
+        }
+        (Some(_), Some(_)) => note("apps unchanged"),
+        _ => {}
+    }
+    Ok(())
+}
+
+fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
     let verb = match mode {
-        Mode::Switch => "switch",
+        Mode::Switch | Mode::Apps => "switch",
         Mode::Boot => "boot",
         Mode::Test => "test",
         Mode::Build => "build",
@@ -139,8 +233,12 @@ pub fn rebuild(ctx: &Ctx, mode: Mode) -> Result<()> {
         let attr = format!("{}.config.system.build.toplevel", ctx.flake_attr());
         return run(nix().args(["build", "--no-link", "--print-out-paths", &attr]));
     }
-    step(&format!("rebuilding {} ({verb})", ctx.host));
-    if sys::have("nh") {
+    step(&format!(
+        "rebuilding the system: {} ({verb}, needs sudo)",
+        ctx.host
+    ));
+    let before = sys::current_system();
+    let result = if sys::have("nh") {
         run(Command::new("nh")
             .args(["os", verb])
             .arg(&ctx.repo)
@@ -148,7 +246,19 @@ pub fn rebuild(ctx: &Ctx, mode: Mode) -> Result<()> {
     } else {
         let flake = format!("{}#{}", ctx.repo.display(), ctx.host);
         run(Command::new("sudo").args(["nixos-rebuild", verb, "--flake", &flake]))
+    };
+    if let Err(e) = result {
+        // Activation can fail *after* switching (a service that won't start). The new
+        // system is live then, so the config must stay as it is.
+        if mode != Mode::Boot && sys::current_system() != before {
+            warn(&format!(
+                "the new system is active, but some part of activating it failed (see above): {e:#}"
+            ));
+            return Ok(());
+        }
+        return Err(e);
     }
+    Ok(())
 }
 
 // ---------- read-only ----------
@@ -236,35 +346,46 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
     let spec = s.cat.spec(app);
     let st = Status::of(&s.cat, &s.host, &running, app);
     let run = running.apps.get(app);
-    let row = |k: &str, v: String| println!("  {:<12} {v}", dim(k));
-    println!("{} {}", st.icon(), bold(app));
-    row(
-        "profile",
-        match s.cat.profile_of(app) {
-            Some(p) => format!("{p} ({})", if s.host.profile_on(&p) { "on" } else { "off" }),
-            None => "none".into(),
-        },
-    );
-    row(
-        "status",
-        match st {
-            Status::Installed => "installed",
-            Status::NotInstalled => "not installed",
-            Status::WillInstall => "installs on next rebuild",
-            Status::WillRemove => "removed on next rebuild",
-        }
-        .into(),
-    );
-    row("source", spec.source.clone());
-    row("from", spec.origin(app));
+    let mut rows: Vec<(&str, String)> = vec![
+        (
+            "status",
+            format!(
+                "{} {}",
+                st.icon(),
+                match st {
+                    Status::Installed => "installed",
+                    Status::NotInstalled => "not installed",
+                    Status::WillInstall => "installs on next rebuild",
+                    Status::WillRemove => "removed on next rebuild",
+                }
+            ),
+        ),
+        (
+            "profile",
+            match s.cat.profile_of(app) {
+                Some(p) => format!("{p} ({})", if s.host.profile_on(&p) { "on" } else { "off" }),
+                None => "none".into(),
+            },
+        ),
+        ("source", spec.source.clone()),
+        ("from", spec.origin(app)),
+        (
+            "goes into",
+            if spec.is_system() {
+                "the system (changes need sudo)".into()
+            } else {
+                "your app profile (no sudo)".into()
+            },
+        ),
+    ];
     if let Some(r) = run {
         if let Some(v) = r.version.clone().filter(|v| !v.is_empty()) {
-            row("version", v);
+            rows.push(("version", v));
         }
         if let Some(p) = &r.path {
-            row("path", p.clone());
+            rows.push(("path", p.clone()));
             if let Some(n) = sys::closure_sizes(std::slice::from_ref(p)).get(p) {
-                row("size", sys::human_size(*n));
+                rows.push(("size", sys::human_size(*n)));
             }
         }
     }
@@ -272,31 +393,37 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
         let attr = spec.attr.clone().unwrap_or_else(|| app.to_string());
         let base = format!("{}.pkgs.{attr}.meta", ctx.flake_attr());
         if let Ok(d) = capture(nix().args(["eval", "--raw", &format!("{base}.description")])) {
-            row("about", d);
+            rows.push(("about", d));
         }
         if let Ok(h) = capture(nix().args(["eval", "--raw", &format!("{base}.homepage")])) {
-            row("homepage", h);
+            rows.push(("homepage", h));
         }
     }
-    print_declared_in(ctx, app);
+    if let Some(d) = declared_in(ctx, app) {
+        rows.push(("also in", d));
+    }
+    ui::kv_table(app, &rows);
     Ok(())
 }
 
 /// Mentions of an app in the repo's .nix files (outside pkg's own files).
+fn declared_in(ctx: &Ctx, app: &str) -> Option<String> {
+    let out = capture(git(&ctx.repo).args(["grep", "-n", "-w", "-F", app, "--", "*.nix"])).ok()?;
+    let hits: Vec<&str> = out
+        .lines()
+        .filter(|l| !l.starts_with("packages/"))
+        .take(5)
+        .collect();
+    (!hits.is_empty()).then(|| hits.join("\n"))
+}
+
 fn print_declared_in(ctx: &Ctx, app: &str) {
-    if let Ok(out) = capture(git(&ctx.repo).args(["grep", "-n", "-w", "-F", app, "--", "*.nix"])) {
-        let hits: Vec<&str> = out
-            .lines()
-            .filter(|l| !l.starts_with("packages/"))
-            .take(5)
-            .collect();
-        if !hits.is_empty() {
-            println!(
-                "  {:<12} {}",
-                dim("also in"),
-                hits.join("\n               ")
-            );
-        }
+    if let Some(d) = declared_in(ctx, app) {
+        println!(
+            "{} {}",
+            dim("also declared in:"),
+            d.replace('\n', "\n                  ")
+        );
     }
 }
 
@@ -476,6 +603,10 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
             spec.attr = a.attr.clone();
         }
     }
+    if a.system {
+        spec.system = true;
+    }
+    let spec_changed = has_source_flag || a.system;
 
     if spec.source == "nixpkgs" {
         let attr = spec.attr.clone().unwrap_or_else(|| app.to_string());
@@ -495,7 +626,7 @@ pub fn add(ctx: &Ctx, a: AddArgs) -> Result<()> {
     if !exists || a.profile.is_some() {
         s.cat.set_profile(app, a.profile.as_deref())?;
     }
-    if spec.source != "nixpkgs" || spec.attr.is_some() || has_source_flag {
+    if spec.source != "nixpkgs" || spec.attr.is_some() || spec.system || spec_changed {
         s.cat.set_spec(app, &spec);
     }
     let was = s.host.wants(&s.cat, app);
@@ -704,7 +835,15 @@ pub fn ignore(ctx: &Ctx, names: &[String], undo: bool) -> Result<()> {
 
 /// `pkg rebuild`: apply the config as it is, then commit pkg's files if they changed.
 pub fn rebuild_cmd(ctx: &Ctx, mode: Mode) -> Result<()> {
-    rebuild(ctx, mode)?;
+    apply(
+        ctx,
+        mode,
+        if mode == Mode::Apps {
+            Scope::Apps
+        } else {
+            Scope::All
+        },
+    )?;
     if mode == Mode::Build {
         return Ok(());
     }
@@ -748,7 +887,7 @@ pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
         step("flake.lock updated; apply with: pkg rebuild");
         return Ok(());
     }
-    if let Err(e) = rebuild(ctx, Mode::Switch) {
+    if let Err(e) = apply(ctx, Mode::Switch, Scope::All) {
         if let Some(bytes) = old {
             std::fs::write(&lock, bytes)?;
         }
@@ -786,13 +925,23 @@ pub fn undo(ctx: &Ctx) -> Result<()> {
         bail!("these files have uncommitted changes, commit or discard them first:\n{dirty}");
     }
     step(&format!("undoing: {subject}"));
+    let key = || -> Result<_> {
+        let cat = Catalog::load(ctx.catalog_path())?;
+        Ok(HostCfg::load(ctx.host_path())?.system_key(&cat))
+    };
+    let before = key()?;
     run(git(&ctx.repo).args(["revert", "--no-commit", sha]))?;
+    let scope = if key()? == before {
+        Scope::Apps
+    } else {
+        Scope::All
+    };
     if ctx.no_apply {
         capture(git(&ctx.repo).args(["commit", "-q", "-m", &format!("pkg: undo \"{subject}\"")]))?;
         step("reverted in the config; apply with: pkg rebuild");
         return Ok(());
     }
-    if let Err(e) = rebuild(ctx, Mode::Switch) {
+    if let Err(e) = apply(ctx, Mode::Switch, scope) {
         let _ = capture(git(&ctx.repo).args(["revert", "--abort"]));
         bail!("{e:#}\nnothing changed: the revert was aborted");
     }

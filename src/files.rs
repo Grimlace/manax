@@ -9,10 +9,11 @@ pub struct TomlFile {
     pub path: PathBuf,
     pub doc: DocumentMut,
     original: Option<String>,
+    template: &'static str,
 }
 
 impl TomlFile {
-    fn load(path: PathBuf, template: &str) -> Result<Self> {
+    fn load(path: PathBuf, template: &'static str) -> Result<Self> {
         let original = std::fs::read_to_string(&path).ok();
         let text = original.clone().unwrap_or_else(|| template.to_string());
         let doc = text
@@ -22,7 +23,22 @@ impl TomlFile {
             path,
             doc,
             original,
+            template,
         })
+    }
+
+    /// The file as it was when loaded.
+    pub fn before(&self) -> TomlFile {
+        let text = self
+            .original
+            .clone()
+            .unwrap_or_else(|| self.template.to_string());
+        TomlFile {
+            path: self.path.clone(),
+            doc: text.parse().unwrap_or_default(),
+            original: self.original.clone(),
+            template: self.template,
+        }
     }
 
     pub fn changed(&self) -> bool {
@@ -134,7 +150,7 @@ const CATALOG_TEMPLATE: &str = "\
 ";
 
 /// How an app gets installed: [apps.<name>] in the catalog (default: nixpkgs attr = name).
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Debug)]
 pub struct Spec {
     pub source: String,
     pub attr: Option<String>,
@@ -146,9 +162,16 @@ pub struct Spec {
     pub version: Option<String>,
     pub enable: Vec<String>,
     pub matches: Vec<String>,
+    /// install system-wide instead of in the app profile
+    pub system: bool,
 }
 
 impl Spec {
+    /// Needs a system rebuild (NixOS options, flatpaks, `system = true`), vs. the app profile.
+    pub fn is_system(&self) -> bool {
+        self.system || matches!(self.source.as_str(), "nixos" | "flatpak")
+    }
+
     pub fn nixpkgs() -> Self {
         Spec {
             source: "nixpkgs".into(),
@@ -189,6 +212,9 @@ impl Spec {
                 t.insert(k, value(v));
             }
         }
+        if self.system {
+            t.insert("system", value(true));
+        }
         for (k, list) in [("enable", &self.enable), ("match", &self.matches)] {
             if !list.is_empty() {
                 t.insert(k, value(list.iter().map(String::as_str).collect::<Array>()));
@@ -203,6 +229,10 @@ pub struct Catalog(pub TomlFile);
 impl Catalog {
     pub fn load(path: PathBuf) -> Result<Self> {
         Ok(Catalog(TomlFile::load(path, CATALOG_TEMPLATE)?))
+    }
+
+    pub fn before(&self) -> Catalog {
+        Catalog(self.0.before())
     }
 
     fn section(&self, name: &str) -> Option<&Table> {
@@ -292,6 +322,7 @@ impl Catalog {
             version: s("version"),
             enable: str_array(t.get("enable")),
             matches: str_array(t.get("match")),
+            system: t.get("system").and_then(|v| v.as_bool()).unwrap_or(false),
         }
     }
 
@@ -412,6 +443,25 @@ impl HostCfg {
     }
     pub fn remove(&mut self, key: &str, s: &str) -> bool {
         remove_value(self.0.doc.as_table_mut(), key, s)
+    }
+
+    /// Everything about the config that the *system* depends on: installed apps that
+    /// need NixOS, with their full spec. If this is unchanged, only the app profile
+    /// needs rebuilding.
+    pub fn system_key(&self, cat: &Catalog) -> std::collections::BTreeSet<String> {
+        cat.all_apps()
+            .into_iter()
+            .chain(self.list("extra"))
+            .filter(|a| self.wants(cat, a))
+            .filter_map(|a| {
+                let s = cat.spec(&a);
+                s.is_system().then(|| format!("{a} {s:?}"))
+            })
+            .collect()
+    }
+
+    pub fn before(&self) -> HostCfg {
+        HostCfg(self.0.before())
     }
 
     pub fn profile_on(&self, p: &str) -> bool {

@@ -104,7 +104,7 @@ fn width() -> usize {
 
 const MAX_LINES: usize = 3;
 
-/// `pkg list`: every profile with its apps, each marked installed or not.
+/// `pkg list`: one table row per profile, every app marked installed or not.
 pub fn overview(
     cat: &Catalog,
     host: &HostCfg,
@@ -112,78 +112,102 @@ pub fn overview(
     strays: &[Stray],
     only_installed: bool,
 ) {
-    let w = width();
-    type Group = (String, Option<bool>, Option<String>, Vec<String>);
-    let mut groups: Vec<Group> = cat
-        .profiles()
-        .into_iter()
-        .map(|p| {
-            let on = host.profile_on(&p);
-            let desc = cat.description(&p);
-            let apps = cat.profile_apps(&p);
-            (p, Some(on), desc, apps)
-        })
-        .collect();
-    groups.push((
-        "no-profile".into(),
-        None,
-        Some("apps not in any profile".into()),
-        cat.unprofiled(),
-    ));
-
-    for (name, on, desc, apps) in &groups {
-        let items: Vec<(Status, &String)> = apps
+    struct Row {
+        name: String,
+        state: String,
+        count: String,
+        desc: String,
+        cells: Vec<(usize, String)>,
+        link: String,
+    }
+    let mut rows: Vec<Row> = Vec::new();
+    for p in cat.profiles() {
+        let apps = cat.profile_apps(&p);
+        let items: Vec<(Status, String)> = apps
             .iter()
-            .map(|a| (Status::of(cat, host, running, a), a))
+            .map(|a| (Status::of(cat, host, running, a), a.clone()))
             .filter(|(s, _)| !only_installed || s.installed())
             .collect();
-        let is_noprof = on.is_none();
-        let empty = if is_noprof {
-            items.is_empty() && strays.is_empty()
-        } else {
-            only_installed && items.is_empty()
-        };
-        if empty {
+        if only_installed && items.is_empty() {
             continue;
         }
-        let n_inst = items.iter().filter(|(s, _)| s.installed()).count();
-        let state = match on {
-            Some(true) => green("on "),
-            Some(false) => dim("off"),
-            None => yellow("⚠  "),
-        };
-        let count = if is_noprof {
-            format!("{}", items.len() + strays.len())
-        } else {
-            format!("{n_inst}/{}", apps.len())
-        };
-        let title = bold(&format!("{name:<12}"));
-        let desc = dim(desc.as_deref().unwrap_or(""));
-        println!(" {title} {state} {count:>5}  {desc}");
-
-        let mut cells: Vec<(usize, String)> = items
+        let n = items.iter().filter(|(s, _)| s.installed()).count();
+        rows.push(Row {
+            state: if host.profile_on(&p) {
+                green("on")
+            } else {
+                dim("off")
+            },
+            count: format!("{n}/{}", apps.len()),
+            desc: cat.description(&p).unwrap_or_default(),
+            cells: items
+                .iter()
+                .map(|(s, a)| (a.chars().count() + 2, format!("{} {a}", s.icon())))
+                .collect(),
+            link: p.clone(),
+            name: p,
+        });
+    }
+    // Apps in no profile: catalog apps without one, and things installed outside pkg.
+    let loose: Vec<(Status, String)> = cat
+        .unprofiled()
+        .into_iter()
+        .map(|a| (Status::of(cat, host, running, &a), a))
+        .filter(|(s, _)| !only_installed || s.installed())
+        .collect();
+    if !loose.is_empty() || !strays.is_empty() {
+        let mut cells: Vec<(usize, String)> = loose
             .iter()
             .map(|(s, a)| (a.chars().count() + 2, format!("{} {a}", s.icon())))
             .collect();
-        if is_noprof {
-            for s in strays {
-                cells.push((
-                    s.name.chars().count() + 2,
-                    format!("{} {}", yellow("⚠"), s.name),
-                ));
-            }
-        }
-        print_wrapped(&cells, w, name);
-        if is_noprof && !strays.is_empty() {
-            println!(
-                "   {}",
-                dim(
-                    "⚠ = installed outside pkg; `pkg list none` for details, `pkg add <app> -p <profile>` to adopt"
-                )
-            );
-        }
-        println!();
+        cells.extend(strays.iter().map(|s| {
+            (
+                s.name.chars().count() + 2,
+                format!("{} {}", yellow("⚠"), s.name),
+            )
+        }));
+        rows.push(Row {
+            name: "no-profile".into(),
+            state: yellow("—"),
+            count: format!("{}", loose.len() + strays.len()),
+            desc: if strays.is_empty() {
+                "apps not in any profile".into()
+            } else {
+                "⚠ = installed outside pkg (pkg list none)".into()
+            },
+            cells,
+            link: "none".into(),
+        });
     }
+
+    // Size the apps column to what's left of the terminal, and wrap it ourselves so long
+    // profiles can be cut to MAX_LINES with a pointer to `pkg list <profile>`.
+    let name_w = rows.iter().map(|r| r.name.len()).max().unwrap_or(7).max(7);
+    let fixed = name_w + 3 + "installed".len() + 13; // + padding and borders
+    let apps_w = width().saturating_sub(fixed).max(24);
+
+    let mut t = Table::new();
+    t.load_preset(comfy_table::presets::UTF8_FULL)
+        .apply_modifier(comfy_table::modifiers::UTF8_ROUND_CORNERS)
+        .set_content_arrangement(ContentArrangement::Disabled)
+        .set_header(
+            ["profile", "", "installed", "apps"]
+                .map(|h| Cell::new(h).add_attribute(Attribute::Bold)),
+        );
+    if !color_on() {
+        t.force_no_tty();
+    }
+    for r in &rows {
+        let mut lines = vec![dim(&truncate(&r.desc, apps_w))];
+        lines.extend(wrap(&r.cells, apps_w, &r.link));
+        t.add_row(vec![
+            Cell::new(bold(&r.name)),
+            Cell::new(&r.state),
+            Cell::new(&r.count).set_alignment(comfy_table::CellAlignment::Right),
+            Cell::new(lines.join("\n")),
+        ]);
+    }
+    println!("{t}");
     let pending = if running.known {
         "  ↑ installs on rebuild  ↓ removed on rebuild"
     } else {
@@ -192,28 +216,28 @@ pub fn overview(
     println!(
         " {}",
         dim(&format!(
-            "● installed  ✗ not installed{pending}   ·  pkg list <profile> for details"
+            "● installed  ✗ not installed{pending}  ·  pkg list <profile> for details"
         ))
     );
 }
 
-fn print_wrapped(cells: &[(usize, String)], width: usize, profile: &str) {
-    const INDENT: usize = 3;
+/// Lay out "● app" items in lines of at most `width` columns, cut after MAX_LINES.
+fn wrap(cells: &[(usize, String)], width: usize, profile: &str) -> Vec<String> {
     const GAP: usize = 3;
     let mut lines: Vec<String> = vec![String::new()];
-    let mut col = INDENT;
+    let mut col = 0;
     let mut shown = 0;
     for (len, text) in cells {
-        let need = if col == INDENT { *len } else { GAP + len };
-        if col + need > width {
+        let need = if col == 0 { *len } else { GAP + len };
+        if col + need > width && col > 0 {
             if lines.len() == MAX_LINES {
                 break;
             }
             lines.push(String::new());
-            col = INDENT;
+            col = 0;
         }
         let line = lines.last_mut().unwrap();
-        if col != INDENT {
+        if col > 0 {
             line.push_str(&" ".repeat(GAP));
             col += GAP;
         }
@@ -223,12 +247,33 @@ fn print_wrapped(cells: &[(usize, String)], width: usize, profile: &str) {
     }
     let hidden = cells.len() - shown;
     if hidden > 0 {
-        let more = dim(&format!("… +{hidden} more (pkg list {profile})"));
-        lines.push(more);
+        lines.push(dim(&format!("… +{hidden} more: pkg list {profile}")));
     }
-    for l in lines.iter().filter(|l| !l.is_empty()) {
-        println!("{}{l}", " ".repeat(INDENT));
+    lines.retain(|l| !l.is_empty());
+    lines
+}
+
+/// `pkg info`: two-column table.
+pub fn kv_table(title: &str, rows: &[(&str, String)]) {
+    let mut t = Table::new();
+    t.load_preset(UTF8_FULL_CONDENSED)
+        .apply_modifier(comfy_table::modifiers::UTF8_ROUND_CORNERS)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_width(width() as u16)
+        .set_header(vec![
+            Cell::new(""),
+            Cell::new(title).add_attribute(Attribute::Bold),
+        ]);
+    if !color_on() {
+        t.force_no_tty();
     }
+    for (k, v) in rows {
+        t.add_row(vec![Cell::new(dim(k)), Cell::new(v)]);
+    }
+    if let Some(c) = t.column_mut(0) {
+        c.set_constraint(comfy_table::ColumnConstraint::ContentWidth);
+    }
+    println!("{t}");
 }
 
 /// `pkg list <profile>`: one row per app.

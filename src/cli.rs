@@ -168,6 +168,10 @@ pub struct AddArgs {
     #[arg(long, requires = "appimage")]
     pub version: Option<String>,
 
+    /// Install system-wide instead of in the app profile (for apps other services start via D-Bus)
+    #[arg(long)]
+    pub system: bool,
+
     /// A NixOS option to enable instead of a package, e.g. programs.steam.enable (repeatable)
     #[arg(long = "nixos", value_name = "OPTION", group = "src")]
     pub nixos: Vec<String>,
@@ -199,6 +203,8 @@ pub enum Mode {
     Test,
     /// Only build (no sudo), to check it works
     Build,
+    /// Only the app profile: fast, no sudo (apps that need NixOS are left as they are)
+    Apps,
 }
 
 #[derive(ValueEnum, Clone, Copy)]

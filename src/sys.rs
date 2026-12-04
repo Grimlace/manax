@@ -70,23 +70,45 @@ pub struct RunApp {
 }
 
 impl Running {
+    /// What's live: the running system's part (its etc/pkg/state.json) plus the app profile's part.
+    /// PKG_STATE=file:file overrides both (for testing).
     pub fn load() -> Running {
-        let path = std::env::var("PKG_STATE").unwrap_or_else(|_| "/etc/pkg/state.json".into());
-        match std::fs::read_to_string(path) {
-            Ok(text) => match serde_json::from_str::<Running>(&text) {
-                Ok(mut r) => {
-                    r.known = true;
-                    r
-                }
-                Err(_) => Running::default(),
-            },
-            Err(_) => Running::default(),
+        let files: Vec<String> = match std::env::var("PKG_STATE") {
+            Ok(v) => v.split(':').map(String::from).collect(),
+            Err(_) => vec![
+                "/run/current-system/etc/pkg/state.json".into(),
+                apps_profile()
+                    .join("share/pkg/state.json")
+                    .display()
+                    .to_string(),
+            ],
+        };
+        let mut all = Running::default();
+        for f in files {
+            let Ok(text) = std::fs::read_to_string(&f) else {
+                continue;
+            };
+            if let Ok(r) = serde_json::from_str::<Running>(&text) {
+                all.known = true;
+                all.apps.extend(r.apps);
+            }
         }
+        all
     }
 
     pub fn has(&self, app: &str) -> bool {
         self.apps.contains_key(app)
     }
+}
+
+/// The Nix profile holding ordinary apps (on PATH via the NixOS module).
+pub fn apps_profile() -> std::path::PathBuf {
+    crate::ctx::home().join(".local/state/nix/profiles/pkg")
+}
+
+/// The system generation that's running now.
+pub fn current_system() -> Option<std::path::PathBuf> {
+    std::fs::read_link("/run/current-system").ok()
 }
 
 /// Closure size (the app plus everything it needs) for each store path.

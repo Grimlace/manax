@@ -58,6 +58,10 @@ pub fn strays(cat: &Catalog, host: &HostCfg, running: &Running) -> Vec<Stray> {
     for dir in [
         "/run/current-system/sw/share/applications".to_string(),
         format!("/etc/profiles/per-user/{user}/share/applications"),
+        sys::apps_profile()
+            .join("share/applications")
+            .display()
+            .to_string(),
     ] {
         let Ok(entries) = std::fs::read_dir(&dir) else {
             continue;
