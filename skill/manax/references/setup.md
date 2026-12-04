@@ -9,7 +9,7 @@ module, and one extra flake output. The commands then edit that repo.
 {
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
-    manax = { url = "github:<owner>/manax"; inputs.nixpkgs.follows = "nixpkgs"; };
+    manax = { url = "github:Grimlace/manax"; inputs.nixpkgs.follows = "nixpkgs"; };
     nix-flatpak.url = "github:gmodena/nix-flatpak";   # only needed for flatpak apps
     # manax:inputs   <- `mx flake add` / `mx add --flake` insert new inputs after this line
   };
@@ -96,7 +96,7 @@ The other is `{ pkgs, lib, inputs, ... }: <package>`.
 
 ```sh
 cd ~/nixos-config && git add -A        # flakes only see files git knows about
-manax rebuild                          # or: nix run github:<owner>/manax -- rebuild
+manax rebuild                          # or: nix run github:Grimlace/manax -- rebuild
 ```
 
 The first rebuild needs sudo. It installs `mx`/`manax` system-wide and builds the app

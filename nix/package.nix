@@ -33,6 +33,8 @@ rustPlatform.buildRustPackage {
 
   meta = {
     description = "Manage NixOS apps by profile: edits your nixos-config and rebuilds";
+    homepage = "https://github.com/Grimlace/manax";
+    license = lib.licenses.asl20;
     mainProgram = "manax";
   };
 }
