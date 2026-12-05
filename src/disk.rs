@@ -3,17 +3,15 @@
 //! - every disk: used / free, as a bar
 //! - a tree of what fills it, by folder. The Nix store is split by what keeps each path
 //!   alive: this system, your apps, older generations and other GC roots, and garbage
-//! - apps by profile: what turning a profile off would free
-//! - the biggest apps (Nix, flatpaks, AppImages), with what removing each would free
+//! - or, like dust, the biggest folders anywhere, however deep (`-l`)
 //!
 //! Store sizes come from Nix's database (uncompressed NAR sizes) and its GC roots, so no
 //! store directory is ever walked. Folders are measured with `du`.
-use crate::ctx::{Ctx, home};
-use crate::files::Catalog;
 use crate::sys::{Running, apps_profile, capture, human_size, nix, pname_of_store_name};
+
 use crate::ui::{self, bold, dim};
 use anyhow::{Context, Result};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -52,17 +50,6 @@ fn pct(part: u64, whole: u64) -> String {
 fn cyan(s: &str) -> String {
     if s.is_empty() { s.into() } else { ui::blue(s) }
 }
-fn magenta(s: &str) -> String {
-    paint("35", s)
-}
-fn paint(code: &str, s: &str) -> String {
-    // same rule as ui: color only on a terminal
-    if ui::bold("x") == "x" {
-        s.into()
-    } else {
-        format!("\x1b[{code}m{s}\x1b[0m")
-    }
-}
 
 fn width() -> usize {
     terminal_size::terminal_size()
@@ -81,15 +68,15 @@ fn base(p: &str) -> &str {
         .unwrap_or(p)
 }
 
-struct Store {
+pub(crate) struct Store {
     names: Vec<String>,
-    size: Vec<u64>,
+    pub(crate) size: Vec<u64>,
     refs: Vec<Vec<u32>>,
     idx: HashMap<String, u32>,
 }
 
 impl Store {
-    fn load() -> Result<Store> {
+    pub(crate) fn load() -> Result<Store> {
         let out = capture(nix().args(["path-info", "--all", "--json", "--json-format", "2"]))?;
         let v: serde_json::Value = serde_json::from_str(&out)?;
         let map = v
@@ -125,17 +112,22 @@ impl Store {
         Ok(s)
     }
 
-    fn find(&self, path: &str) -> Option<u32> {
+    pub(crate) fn find(&self, path: &str) -> Option<u32> {
         self.idx.get(base(path)).copied()
     }
 
-    fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.names.len()
     }
 
     /// Everything reachable from `roots` without entering `stop` paths, and not already
     /// in `seen` (which it marks).
-    fn reach(&self, roots: &[u32], stop: &dyn Fn(u32) -> bool, seen: &mut [bool]) -> Vec<u32> {
+    pub(crate) fn reach(
+        &self,
+        roots: &[u32],
+        stop: &dyn Fn(u32) -> bool,
+        seen: &mut [bool],
+    ) -> Vec<u32> {
         let mut out = vec![];
         let mut stack: Vec<u32> = roots.iter().copied().filter(|&r| !stop(r)).collect();
         while let Some(p) = stack.pop() {
@@ -152,7 +144,7 @@ impl Store {
         out
     }
 
-    fn sum<'a>(&self, it: impl IntoIterator<Item = &'a u32>) -> u64 {
+    pub(crate) fn sum<'a>(&self, it: impl IntoIterator<Item = &'a u32>) -> u64 {
         it.into_iter().map(|&p| self.size[p as usize]).sum()
     }
 }
@@ -160,20 +152,11 @@ impl Store {
 /// What a group of GC roots is, and how to let go of it.
 fn root_group(link: &str) -> (&'static str, Option<&'static str>) {
     if link.contains("/profiles/system-") {
-        (
-            "older system generations",
-            Some("sudo nix-collect-garbage --delete-older-than 14d"),
-        )
+        ("older system generations", Some("mx clean"))
     } else if link.contains("/profiles/manax-") {
-        (
-            "older app profile generations",
-            Some("nix-env -p ~/.local/state/nix/profiles/manax --delete-generations old"),
-        )
+        ("older app profile generations", Some("mx clean"))
     } else if link.contains("/profiles/pkg") {
-        (
-            "old pkg profile",
-            Some("rm ~/.local/state/nix/profiles/pkg*"),
-        )
+        ("old pkg profile", Some("mx clean"))
     } else if link.starts_with("/proc/")
         || link.starts_with("{censored}")
         || link.starts_with("{memory")
@@ -182,10 +165,7 @@ fn root_group(link: &str) -> (&'static str, Option<&'static str>) {
     } else if link.starts_with("/run/booted-system") {
         ("booted system (until reboot)", None)
     } else if link.contains("/.direnv/") {
-        (
-            "dev shells (direnv)",
-            Some("delete the project's .direnv folders"),
-        )
+        ("dev shells (direnv)", Some("mx clean (with --roots)"))
     } else if link
         .rsplit('/')
         .next()
@@ -193,7 +173,7 @@ fn root_group(link: &str) -> (&'static str, Option<&'static str>) {
     {
         (
             "build results (result links)",
-            Some("delete the `result` links"),
+            Some("mx clean (with --roots)"),
         )
     } else if link.contains("/profiles/per-user/")
         || link.contains("/.nix-profile")
@@ -212,13 +192,6 @@ struct OldGroup {
     only: u64,
 }
 
-struct AppUse {
-    name: String,
-    from: String,
-    frees: u64,
-    closure: Option<u64>,
-}
-
 struct StoreUse {
     total: u64,
     system: u64,
@@ -227,13 +200,9 @@ struct StoreUse {
     /// space several groups hold together: (who, size)
     old_shared: Vec<(String, u64)>,
     garbage: u64,
-    apps_list: Vec<AppUse>,
-    /// profile -> (frees, apps in it)
-    profiles: BTreeMap<String, (u64, usize)>,
-    profiles_shared: u64,
 }
 
-fn analyze(cat: Option<&Catalog>) -> Result<StoreUse> {
+fn analyze() -> Result<StoreUse> {
     let st = Store::load()?;
     let n = st.len();
     let total: u64 = st.size.iter().sum();
@@ -297,73 +266,16 @@ fn analyze(cat: Option<&Catalog>) -> Result<StoreUse> {
     let mut in_base = vec![false; n];
     let base_paths = st.reach(&cur_roots, &|p| is_app_root[p as usize], &mut in_base);
     let mut in_current = vec![false; n];
-    let current = st.reach(&cur_roots, &|_| false, &mut in_current);
+    st.reach(&cur_roots, &|_| false, &mut in_current);
     for (_, rs) in &app_roots {
         st.reach(rs, &|_| false, &mut in_current);
     }
 
-    // which apps (and profiles) need each non-base path
-    let profile_of = |app: &str| -> String {
-        cat.and_then(|c| c.profile_of(app))
-            .unwrap_or_else(|| "no profile".into())
-    };
-    let mut users: HashMap<u32, Vec<u16>> = HashMap::new();
-    let mut closures: Vec<u64> = vec![];
-    for (i, (_, rs)) in app_roots.iter().enumerate() {
-        let mut seen = vec![false; n];
-        let all = st.reach(rs, &|_| false, &mut seen);
-        closures.push(st.sum(&all));
-        for p in all {
-            if !in_base[p as usize] {
-                users.entry(p).or_default().push(i as u16);
-            }
-        }
-    }
-    let mut own = vec![0u64; app_roots.len()];
-    let mut profiles: BTreeMap<String, (u64, usize)> = BTreeMap::new();
-    for (app, _) in &app_roots {
-        profiles.entry(profile_of(app)).or_default().1 += 1;
-    }
-    let mut profiles_shared = 0;
-    let mut apps_total = 0;
-    for (p, us) in &users {
-        let size = st.size[*p as usize];
-        apps_total += size;
-        if us.len() == 1 {
-            own[us[0] as usize] += size;
-        }
-        let mut ps: Vec<String> = us
-            .iter()
-            .map(|&u| profile_of(&app_roots[u as usize].0))
-            .collect();
-        ps.sort();
-        ps.dedup();
-        if ps.len() == 1 {
-            profiles.entry(ps.remove(0)).or_default().0 += size;
-        } else {
-            profiles_shared += size;
-        }
-    }
-    let apps_list = app_roots
-        .iter()
-        .enumerate()
-        .map(|(i, (app, _))| AppUse {
-            name: app.clone(),
-            from: profile_of(app),
-            frees: own[i],
-            closure: Some(closures[i]),
-        })
-        .collect();
-
     // everything else alive: GC roots outside the current system
-    let roots_out =
-        capture(Command::new("nix-store").args(["--gc", "--print-roots"])).unwrap_or_default();
     let mut groups: Vec<(&'static str, Option<&'static str>, Vec<u32>, usize)> = vec![];
-    for line in roots_out.lines() {
-        let Some((link, target)) = line.split_once(" -> ") else {
-            continue;
-        };
-        let Some(t) = st.find(target) else { continue };
+    for (link, target) in gc_roots() {
+        let link = link.as_str();
+        let Some(t) = st.find(&target) else { continue };
         if in_current[t as usize] {
             continue; // the running generation, or something it already holds
         }
@@ -414,7 +326,6 @@ fn analyze(cat: Option<&Catalog>) -> Result<StoreUse> {
             only: only[i],
         })
         .collect();
-    let _ = (current, apps_total);
     let system = st.sum(&base_paths);
     let current_total: u64 = (0..n).filter(|&p| in_current[p]).map(|p| st.size[p]).sum();
     let old_total: u64 = holders.keys().map(|&p| st.size[p as usize]).sum();
@@ -425,9 +336,6 @@ fn analyze(cat: Option<&Catalog>) -> Result<StoreUse> {
         old,
         old_shared,
         garbage: total.saturating_sub(current_total + old_total),
-        apps_list,
-        profiles,
-        profiles_shared,
     })
 }
 
@@ -441,20 +349,20 @@ struct Node {
     /// a lower bound: some folders couldn't be read
     partial: bool,
     note: String,
-    paint: Option<fn(&str) -> String>,
+    paint: Option<Paint>,
     /// always shown, whatever its size
     keep: bool,
 }
 
-/// `du` over `dir`, `depth` levels deep, as a tree. The Nix store is left out (its
-/// size comes from Nix instead).
-fn du_tree(dir: &Path, depth: usize) -> Node {
-    let out = Command::new("du")
-        .args([
-            "-xB1",
-            &format!("--max-depth={depth}"),
-            "--exclude=/nix/store",
-        ])
+/// `du` over `dir` as a tree, `depth` levels deep (None: every level). The Nix store
+/// is left out: its size comes from Nix instead.
+fn du_tree(dir: &Path, depth: Option<usize>) -> Node {
+    let mut cmd = Command::new("du");
+    cmd.args(["-xB1", "--exclude=/nix/store"]);
+    if let Some(d) = depth {
+        cmd.arg(format!("--max-depth={d}"));
+    }
+    let out = cmd
         .arg(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -466,42 +374,55 @@ fn du_tree(dir: &Path, depth: usize) -> Node {
         ),
         Err(_) => (String::new(), true),
     };
-    let mut sizes: BTreeMap<PathBuf, u64> = BTreeMap::new();
-    for l in text.lines() {
-        if let Some((s, p)) = l.split_once('\t') {
-            sizes.insert(PathBuf::from(p), s.parse().unwrap_or(0));
+    // one pass: every folder, then its children by parent (du lists children first)
+    let entries: Vec<(PathBuf, u64)> = text
+        .lines()
+        .filter_map(|l| {
+            let (s, p) = l.split_once('\t')?;
+            Some((PathBuf::from(p), s.parse().unwrap_or(0)))
+        })
+        .collect();
+    let index: HashMap<&Path, usize> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, (p, _))| (p.as_path(), i))
+        .collect();
+    let mut kids: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (i, (p, _)) in entries.iter().enumerate() {
+        if let Some(parent) = p.parent().and_then(|q| index.get(q))
+            && *parent != i
+        {
+            kids.entry(*parent).or_default().push(i);
         }
     }
-    fn build(p: &Path, sizes: &BTreeMap<PathBuf, u64>, name: String) -> Node {
-        let children = sizes
-            .keys()
-            .filter(|c| c.parent() == Some(p))
-            .map(|c| {
-                build(
-                    c,
-                    sizes,
-                    c.file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned(),
-                )
-            })
-            .collect();
+    fn build(i: usize, entries: &[(PathBuf, u64)], kids: &HashMap<usize, Vec<usize>>) -> Node {
         Node {
-            name,
-            size: *sizes.get(p).unwrap_or(&0),
-            children,
+            name: entries[i]
+                .0
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| entries[i].0.display().to_string()),
+            size: entries[i].1,
+            children: kids
+                .get(&i)
+                .map(|ks| ks.iter().map(|&k| build(k, entries, kids)).collect())
+                .unwrap_or_default(),
             ..Default::default()
         }
     }
-    let mut n = build(dir, &sizes, dir.display().to_string());
+    let mut n = match index.get(dir) {
+        Some(&root) => build(root, &entries, &kids),
+        None => Node::default(),
+    };
+    n.name = dir.display().to_string();
     n.partial = partial;
     n
 }
 
-/// Add `size` to the nodes along `path` (relative to `root`), creating them as needed,
-/// and return the deepest one.
-fn graft<'a>(root: &'a mut Node, rel: &Path) -> &'a mut Node {
+/// Make the nodes along `rel` exist (and always shown), add `size` to each, and return
+/// the deepest one.
+fn graft<'a>(root: &'a mut Node, rel: &Path, size: u64) -> &'a mut Node {
+    root.size += size;
     let mut cur = root;
     for comp in rel.components() {
         let name = comp.as_os_str().to_string_lossy().into_owned();
@@ -516,21 +437,10 @@ fn graft<'a>(root: &'a mut Node, rel: &Path) -> &'a mut Node {
             }
         };
         cur = &mut cur.children[i];
+        cur.size += size;
+        cur.keep = true;
     }
     cur
-}
-
-fn add_along(root: &mut Node, rel: &Path, size: u64) {
-    root.size += size;
-    let mut cur = root;
-    for comp in rel.components() {
-        let name = comp.as_os_str().to_string_lossy().into_owned();
-        let Some(i) = cur.children.iter().position(|c| c.name == name) else {
-            return;
-        };
-        cur = &mut cur.children[i];
-        cur.size += size;
-    }
 }
 
 struct Mount {
@@ -621,13 +531,50 @@ type Paint = fn(&str) -> String;
 /// One line of the tree: label (with tree lines), size, note, lower bound?, color, depth.
 type Row = (String, u64, String, bool, Option<Paint>, u8);
 
-struct Rows {
-    lines: Vec<Row>,
+/// How much of a tree to show.
+#[derive(Clone, Copy)]
+pub enum Layout {
+    /// Folder by folder: `depth` levels, at most `top` entries per folder, the rest
+    /// summed as "N more"; entries under `min` bytes are summed too.
+    Levels { depth: usize, top: usize },
+    /// Like dust: the `lines` biggest entries anywhere in the tree, however deep.
+    Largest { lines: usize },
+}
+
+/// Keep only the `lines` biggest nodes below `node`. A folder is never smaller than
+/// what's inside it, so whatever is kept keeps its parents too.
+fn prune_largest(node: &Node, lines: usize) -> Node {
+    fn sizes(n: &Node, out: &mut Vec<u64>) {
+        for c in &n.children {
+            out.push(c.size);
+            sizes(c, out);
+        }
+    }
+    let mut all = vec![];
+    sizes(node, &mut all);
+    all.sort_unstable_by(|a, b| b.cmp(a));
+    let cut = all
+        .get(lines.saturating_sub(1))
+        .copied()
+        .unwrap_or(0)
+        .max(1);
+    fn prune(n: &Node, cut: u64) -> Node {
+        Node {
+            children: n
+                .children
+                .iter()
+                .filter(|c| c.size >= cut)
+                .map(|c| prune(c, cut))
+                .collect(),
+            ..n.clone()
+        }
+    }
+    prune(node, cut)
 }
 
 /// Flatten the interesting part of a tree: children that are big enough (at least
 /// `min` bytes, at most `top` per folder), one-child chains merged ("share/Steam").
-fn flatten(node: &Node, prefix: &str, depth: usize, min: u64, top: usize, rows: &mut Rows) {
+fn flatten(node: &Node, prefix: &str, depth: usize, min: u64, top: usize, rows: &mut Vec<Row>) {
     let mut kids: Vec<&Node> = node
         .children
         .iter()
@@ -643,11 +590,10 @@ fn flatten(node: &Node, prefix: &str, depth: usize, min: u64, top: usize, rows: 
     let rest: u64 = kids.iter().skip(top).map(|n| n.size).sum::<u64>()
         + hidden.iter().map(|n| n.size).sum::<u64>();
     let rest_n = kids.len().saturating_sub(top) + hidden.len();
-    if rest_n > 0 && rest >= min {
+    if rest_n > 0 && rest >= min.max(1) {
         shown.push(Node {
             name: format!("{rest_n} more"),
             size: rest,
-            note: String::new(),
             paint: Some(dim),
             ..Default::default()
         });
@@ -660,6 +606,7 @@ fn flatten(node: &Node, prefix: &str, depth: usize, min: u64, top: usize, rows: 
             && k.children.len() == 1
             && k.children[0].size * 10 >= k.size * 9
             && k.note.is_empty()
+            && k.paint.is_none()
         {
             let c = k.children.remove(0);
             k = Node {
@@ -669,9 +616,8 @@ fn flatten(node: &Node, prefix: &str, depth: usize, min: u64, top: usize, rows: 
         }
         let branch = if last { "└─ " } else { "├─ " };
         let name = format!("{prefix}{branch}{}", k.name);
-        let level = prefix.chars().count() as u8 / 3 + 1;
-        rows.lines
-            .push((name, k.size, k.note.clone(), k.partial, k.paint, level));
+        let level = (prefix.chars().count() / 3 + 1).min(255) as u8;
+        rows.push((name, k.size, k.note.clone(), k.partial, k.paint, level));
         if depth > 1 {
             let next = format!("{prefix}{}", if last { "   " } else { "│  " });
             flatten(&k, &next, depth - 1, min, top, rows);
@@ -679,17 +625,29 @@ fn flatten(node: &Node, prefix: &str, depth: usize, min: u64, top: usize, rows: 
     }
 }
 
-fn print_rows(rows: &Rows, scale: u64, total_for_pct: u64) {
+/// Show `node`'s children as a tree in the given layout.
+fn show(node: &Node, layout: Layout, min: u64, scale: u64) {
+    let mut rows = vec![];
+    match layout {
+        Layout::Levels { depth, top } => flatten(node, "", depth, min, top, &mut rows),
+        Layout::Largest { lines } => {
+            let pruned = prune_largest(node, lines);
+            flatten(&pruned, "", usize::MAX, 0, usize::MAX, &mut rows);
+        }
+    }
+    print_rows(&rows, scale);
+}
+
+fn print_rows(rows: &[Row], scale: u64) {
     let w = width();
     let name_w = rows
-        .lines
         .iter()
         .map(|r| r.0.chars().count())
         .max()
         .unwrap_or(10)
         .min(w.saturating_sub(44).max(24));
     let bar_w = (w.saturating_sub(name_w + 24)).clamp(10, 28);
-    for (name, size, note, partial, paint, level) in &rows.lines {
+    for (name, size, note, partial, paint, level) in rows {
         let shown: String = if name.chars().count() > name_w {
             let keep: String = name.chars().take(name_w - 1).collect();
             format!("{keep}…")
@@ -704,7 +662,7 @@ fn print_rows(rows: &Rows, scale: u64, total_for_pct: u64) {
             None => label.to_string(),
         };
         let size_s = format!("{}{}", if *partial { "≥" } else { "" }, human_size(*size));
-        let color: fn(&str) -> String = paint.unwrap_or(match level {
+        let color: Paint = paint.unwrap_or(match level {
             1 => cyan,
             2 => ui::green,
             _ => ui::yellow,
@@ -714,7 +672,7 @@ fn print_rows(rows: &Rows, scale: u64, total_for_pct: u64) {
             dim(tree),
             size_s,
             bar(*size as f64 / scale.max(1) as f64, bar_w, color),
-            pct(*size, total_for_pct),
+            pct(*size, scale),
             dim(note)
         );
     }
@@ -732,32 +690,36 @@ fn split_tree(s: &str) -> (&str, &str) {
 
 // ---------- the command ----------
 
-pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) -> Result<()> {
+/// Default number of lines for the dust-like layout: about a screenful.
+pub fn screen_lines() -> usize {
+    terminal_size::terminal_size()
+        .map(|(_, h)| h.0 as usize)
+        .unwrap_or(40)
+        .saturating_sub(10)
+        .clamp(15, 60)
+}
+
+pub fn run(dir: Option<PathBuf>, layout: Layout) -> Result<()> {
     if let Some(d) = dir {
-        return folder(&d, depth, top);
+        return folder(&d, layout);
     }
     let tty = std::io::IsTerminal::is_terminal(&std::io::stderr());
     if tty {
         eprint!("{}", dim(" measuring…"));
     }
-    let cat = ctx.and_then(|c| Catalog::load(c.catalog_path()).ok());
-    let store = analyze(cat.as_ref());
-    let mounts = mounts();
+    let store = analyze();
+    let du_depth = match layout {
+        Layout::Levels { depth, .. } => Some(depth + 1),
+        Layout::Largest { .. } => None,
+    };
     let store_dev = std::fs::metadata("/nix/store").ok().map(|m| {
         use std::os::unix::fs::MetadataExt;
         m.dev()
     });
-    let trees: Vec<(Mount, Node)> = mounts
+    let trees: Vec<(Mount, Node)> = mounts()
         .into_iter()
         .map(|m| {
-            let t = du_tree(
-                &m.target,
-                if m.target == home().parent().unwrap_or(Path::new("/home")) {
-                    4
-                } else {
-                    3
-                },
-            );
+            let t = du_tree(&m.target, du_depth);
             (m, t)
         })
         .collect();
@@ -793,7 +755,7 @@ pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) ->
                 .join("  "))
         );
         let bw = (width() - 40).clamp(20, 60);
-        let color: fn(&str) -> String = if sp.used * 100 / sp.size.max(1) >= 90 {
+        let color: Paint = if sp.used * 100 / sp.size.max(1) >= 90 {
             ui::red
         } else {
             cyan
@@ -815,7 +777,6 @@ pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) ->
             let mut t = t.clone();
             any_partial |= t.partial;
             t.name = m.target.display().to_string();
-            // the Nix store, measured by Nix
             let holds_store = store_dev.is_some_and(|d| {
                 use std::os::unix::fs::MetadataExt;
                 std::fs::metadata(&m.target)
@@ -827,20 +788,10 @@ pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) ->
                     .strip_prefix(&m.target)
                     .unwrap_or(Path::new("nix/store"))
                     .to_path_buf();
-                add_along(&mut t, &rel, s.total);
-                let node = graft(&mut t, &rel);
+                let node = graft(&mut t, &rel, s.total);
                 node.size = s.total;
-                node.keep = true;
                 node.note = "sizes from Nix (uncompressed)".into();
                 node.children = store_nodes(s);
-                // make sure the parents of the store exist and are kept
-                let mut cur = &mut t;
-                for comp in rel.components() {
-                    let name = comp.as_os_str().to_string_lossy().into_owned();
-                    let i = cur.children.iter().position(|c| c.name == name).unwrap();
-                    cur = &mut cur.children[i];
-                    cur.keep = true;
-                }
             }
             t.keep = t.size > 0;
             root.size += t.size;
@@ -857,13 +808,18 @@ pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) ->
                 ..Default::default()
             });
         }
-        // depth: mount -> 3 levels; hide what is under 1% of the disk's used space
-        let min = (sp.used / 100).max(64 << 20);
-        let mut rows = Rows { lines: vec![] };
-        flatten(&root, "", 5, min, 6, &mut rows);
         println!();
         let scale = root.size.max(sp.used);
-        print_rows(&rows, scale, scale);
+        let layout = match layout {
+            // mount, then `depth` levels below it
+            Layout::Levels { depth, top } => Layout::Levels {
+                depth: depth + 2,
+                top,
+            },
+            l => l,
+        };
+        // hide what is under 1% of the disk's used space
+        show(&root, layout, (sp.used / 100).max(64 << 20), scale);
         if root.size > sp.used + sp.used / 10 {
             println!(
                 " {}",
@@ -873,11 +829,6 @@ pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) ->
             );
         }
     }
-
-    if let Some(s) = &store {
-        profiles_table(s);
-        biggest_apps(s, top);
-    }
     println!();
     if any_partial {
         println!(
@@ -885,11 +836,15 @@ pub fn run(ctx: Option<&Ctx>, dir: Option<PathBuf>, depth: usize, top: usize) ->
             dim("≥ = some folders couldn't be read; `sudo mx disk` measures them too")
         );
     }
+    let other = match layout {
+        Layout::Levels { .. } => "mx disk -l: the biggest folders, however deep",
+        Layout::Largest { .. } => "mx disk: folder by folder",
+    };
     println!(
         " {}",
-        dim(
-            "frees = what removing it would free (after garbage collection) · mx disk <folder> for any folder"
-        )
+        dim(&format!(
+            "{other} · mx disk <folder> · mx clean frees old generations and garbage"
+        ))
     );
     Ok(())
 }
@@ -938,7 +893,7 @@ fn store_nodes(s: &StoreUse) -> Vec<Node> {
         Node {
             name: "your apps".into(),
             size: s.apps,
-            note: "by profile below".into(),
+            note: "what only your apps need".into(),
             paint: Some(ui::green),
             keep: true,
             ..Default::default()
@@ -954,7 +909,7 @@ fn store_nodes(s: &StoreUse) -> Vec<Node> {
         Node {
             name: "garbage".into(),
             size: s.garbage,
-            note: "nothing uses it: nix-store --gc".into(),
+            note: "nothing uses it: mx clean".into(),
             paint: Some(ui::red),
             keep: s.garbage > 0,
             ..Default::default()
@@ -962,129 +917,14 @@ fn store_nodes(s: &StoreUse) -> Vec<Node> {
     ]
 }
 
-fn profiles_table(s: &StoreUse) {
-    let mut rows: Vec<(&String, &(u64, usize))> = s.profiles.iter().collect();
-    rows.sort_by_key(|r| std::cmp::Reverse(r.1.0));
-    let max = rows
-        .iter()
-        .map(|r| r.1.0)
-        .max()
-        .unwrap_or(0)
-        .max(s.profiles_shared);
-    println!(
-        "\n {}  {}",
-        bold("apps by profile"),
-        dim(&format!(
-            "{} in the store for your apps",
-            human_size(s.apps)
-        ))
-    );
-    let mut t = ui::new_table(&["profile", "apps", "frees", "", "biggest"]);
-    for (p, (size, count)) in rows {
-        let mut apps: Vec<&AppUse> = s.apps_list.iter().filter(|a| &a.from == p).collect();
-        apps.sort_by_key(|a| std::cmp::Reverse(a.frees));
-        let biggest = apps
-            .iter()
-            .take(3)
-            .filter(|a| a.frees > 0)
-            .map(|a| format!("{} {}", a.name, dim(&human_size(a.frees))))
-            .collect::<Vec<_>>()
-            .join("  ");
-        t.add_row(vec![
-            comfy_table::Cell::new(p).add_attribute(comfy_table::Attribute::Bold),
-            comfy_table::Cell::new(count).set_alignment(comfy_table::CellAlignment::Right),
-            comfy_table::Cell::new(human_size(*size))
-                .set_alignment(comfy_table::CellAlignment::Right),
-            comfy_table::Cell::new(bar(*size as f64 / max.max(1) as f64, 16, ui::green)),
-            comfy_table::Cell::new(biggest),
-        ]);
-    }
-    if s.profiles_shared > 0 {
-        t.add_row(vec![
-            comfy_table::Cell::new(dim("shared")),
-            comfy_table::Cell::new(""),
-            comfy_table::Cell::new(dim(&human_size(s.profiles_shared)))
-                .set_alignment(comfy_table::CellAlignment::Right),
-            comfy_table::Cell::new(bar(s.profiles_shared as f64 / max.max(1) as f64, 16, dim)),
-            comfy_table::Cell::new(dim(
-                "libraries several profiles need; freed when none of them is left",
-            )),
-        ]);
-    }
-    println!("{t}");
-}
-
-fn biggest_apps(s: &StoreUse, top: usize) {
-    let mut all: Vec<AppUse> = s
-        .apps_list
-        .iter()
-        .map(|a| AppUse {
-            name: a.name.clone(),
-            from: a.from.clone(),
-            frees: a.frees,
-            closure: a.closure,
-        })
-        .collect();
-    // outside the Nix store: flatpaks and loose AppImages
-    let dirs = [
-        PathBuf::from("/var/lib/flatpak/app"),
-        home().join(".local/share/flatpak/app"),
-    ];
-    for (id, ..) in crate::flatpak::installed() {
-        let size: u64 = dirs.iter().map(|d| du_size(&d.join(&id))).sum();
-        if size > 0 && !all.iter().any(|a| a.name == crate::flatpak::short(&id)) {
-            all.push(AppUse {
-                name: crate::flatpak::short(&id),
-                from: "flatpak".into(),
-                frees: size,
-                closure: None,
-            });
-        }
-    }
-    for l in crate::appimage::list() {
-        let size = std::fs::metadata(&l.file).map(|m| m.len()).unwrap_or(0);
-        all.push(AppUse {
-            name: l.name.clone(),
-            from: "AppImage".into(),
-            frees: size,
-            closure: None,
-        });
-    }
-    all.sort_by_key(|a| std::cmp::Reverse(a.frees));
-    let max = all.first().map(|a| a.frees).unwrap_or(0);
-    println!("\n {}", bold("biggest apps"));
-    let mut t = ui::new_table(&["app", "from", "frees", "", "with everything it uses"]);
-    for a in all.iter().take(top) {
-        t.add_row(vec![
-            comfy_table::Cell::new(&a.name).add_attribute(comfy_table::Attribute::Bold),
-            comfy_table::Cell::new(&a.from),
-            comfy_table::Cell::new(human_size(a.frees))
-                .set_alignment(comfy_table::CellAlignment::Right),
-            comfy_table::Cell::new(bar(a.frees as f64 / max.max(1) as f64, 16, magenta)),
-            comfy_table::Cell::new(
-                a.closure
-                    .map(|c| dim(&human_size(c)))
-                    .unwrap_or_else(|| dim("—")),
-            ),
-        ]);
-    }
-    println!("{t}");
-}
-
-fn du_size(p: &Path) -> u64 {
-    if !p.exists() {
-        return 0;
-    }
-    capture(Command::new("du").args(["-sB1"]).arg(p))
-        .ok()
-        .and_then(|o| o.split_whitespace().next().and_then(|s| s.parse().ok()))
-        .unwrap_or(0)
-}
-
 /// `mx disk <folder>`: just that folder, as a tree.
-fn folder(dir: &Path, depth: usize, top: usize) -> Result<()> {
+fn folder(dir: &Path, layout: Layout) -> Result<()> {
     let dir = std::fs::canonicalize(dir).with_context(|| format!("no folder {}", dir.display()))?;
-    let mut t = du_tree(&dir, depth + 1);
+    let du_depth = match layout {
+        Layout::Levels { depth, .. } => Some(depth + 1),
+        Layout::Largest { .. } => None,
+    };
+    let t = du_tree(&dir, du_depth);
     if t.size == 0 && t.children.is_empty() {
         anyhow::bail!("couldn't measure {}", dir.display());
     }
@@ -1095,10 +935,7 @@ fn folder(dir: &Path, depth: usize, top: usize) -> Result<()> {
         if t.partial { "≥" } else { "" },
         bold(&human_size(total))
     );
-    t.keep = true;
-    let mut rows = Rows { lines: vec![] };
-    flatten(&t, "", depth, total / 200, top, &mut rows);
-    print_rows(&rows, total, total);
+    show(&t, layout, total / 200, total);
     if t.partial {
         println!(" {}", dim("≥ = some folders couldn't be read"));
     }
@@ -1133,4 +970,20 @@ pub fn use_sudo_user_home() {
     };
     // SAFETY: called first thing in main's `disk` branch, before any other thread exists
     unsafe { std::env::set_var("HOME", dir) };
+}
+
+/// Every GC root: (the link that holds it, the store path it points at). Programs that
+/// are running show up as /proc/... or {censored} links.
+pub(crate) fn gc_roots() -> Vec<(String, String)> {
+    capture(Command::new("nix-store").args(["--gc", "--print-roots"]))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (a, b) = l.split_once(" -> ")?;
+            Some((
+                a.trim_matches('"').to_string(),
+                b.trim_matches('"').to_string(),
+            ))
+        })
+        .collect()
 }

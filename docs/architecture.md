@@ -59,7 +59,8 @@ Design points:
 | `ctx.rs` | finds the repo (flag, env, config file, default) and the host |
 | `files.rs` | `Catalog`, `HostCfg` and `Spec` over `toml_edit` (format-preserving), with snapshot and restore |
 | `ops.rs` | the commands. `Session` = edit → stage → apply → commit, or restore |
-| `disk.rs` | `mx disk`: store graph analysis (base system / apps / old roots / garbage), mounts, `du` trees, the bar rendering |
+| `disk.rs` | `mx disk`: the store graph (base system / apps / old roots / garbage), mounts, `du` trees, both layouts, bars |
+| `clean.rs` | `mx clean`: generations to keep, what each step frees (simulated on the store graph), then nix-env / nix-store --gc |
 | `progress.rs` | runs nix with `--log-format internal-json` and draws the progress box |
 | `diff.rs` | the per-app summary after a build (`nix path-info -r --json`) |
 | `scan.rs` | finds things outside the config (system GUI apps, `nix profile`, flatpaks, AppImages, `~/.local/bin`) |

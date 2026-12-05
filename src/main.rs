@@ -1,5 +1,6 @@
 mod appimage;
 mod apsrc;
+mod clean;
 mod cli;
 mod ctx;
 mod diff;
@@ -97,10 +98,43 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         _ => {}
     }
     // needs no nixos-config either; with one, apps are grouped by profile
-    if let Cmd::Disk { dir, depth, top } = &cli.cmd {
+    if let Cmd::Disk {
+        dir,
+        largest,
+        depth,
+        top,
+    } = &cli.cmd
+    {
         disk::use_sudo_user_home();
-        let ctx = ctx::Ctx::new(cli.repo.clone(), cli.host.clone(), true).ok();
-        return disk::run(ctx.as_ref(), dir.clone(), *depth, *top);
+        let layout = if *largest {
+            disk::Layout::Largest {
+                lines: top.unwrap_or_else(disk::screen_lines),
+            }
+        } else {
+            disk::Layout::Levels {
+                depth: depth.unwrap_or(3),
+                top: top.unwrap_or(6),
+            }
+        };
+        return disk::run(dir.clone(), layout);
+    }
+    if let Cmd::Clean {
+        keep,
+        keep_since,
+        roots,
+        optimise,
+        dry,
+        yes,
+    } = &cli.cmd
+    {
+        return clean::run_clean(clean::Opts {
+            keep: *keep,
+            keep_since: keep_since.clone(),
+            roots: *roots,
+            optimise: *optimise,
+            dry: *dry || cli.no_apply,
+            yes: *yes,
+        });
     }
     if let Cmd::Completions { shell } = cli.cmd {
         print!("{}", completions(shell));
@@ -166,7 +200,7 @@ fn run(cli: Cli) -> anyhow::Result<()> {
         Cmd::Update { inputs } => ops::update(&ctx, &inputs),
         Cmd::Undo => ops::undo(&ctx),
         Cmd::Names { kind } => ops::names(&ctx, matches!(kind, NameKind::Apps)),
-        Cmd::Completions { .. } | Cmd::Disk { .. } => unreachable!(),
+        Cmd::Completions { .. } | Cmd::Disk { .. } | Cmd::Clean { .. } => unreachable!(),
         Cmd::Diff { .. } => unreachable!(),
         Cmd::Build { .. } => unreachable!(),
     }

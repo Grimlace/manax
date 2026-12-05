@@ -110,17 +110,44 @@ pub enum Cmd {
     /// Details about one app
     Info { app: String },
 
-    /// Where the disk space goes: disks, folders, the Nix store, apps by profile
+    /// Where the disk space goes: disks, the biggest folders, and what the Nix store holds
     #[command(visible_alias = "du")]
     Disk {
-        /// Show this folder as a tree instead
+        /// Show this folder instead of every disk
         dir: Option<std::path::PathBuf>,
-        /// Folder levels to show (with a folder)
+        /// Like dust: the biggest folders anywhere, however deep, instead of level by level
+        #[arg(short, long)]
+        largest: bool,
+        /// Levels to show below each mount or the folder [default: 3]
+        #[arg(short, long, conflicts_with = "largest")]
+        depth: Option<usize>,
+        /// Entries per folder [default: 6]; with --largest, lines in all [default: a screenful]
+        #[arg(long)]
+        top: Option<usize>,
+    },
+
+    /// Free disk space: old generations (keeping the newest), old profiles, Nix garbage.
+    /// Shows what each step frees and asks first
+    #[command(visible_alias = "gc")]
+    Clean {
+        /// Generations to keep per profile, newest first (the current one always stays)
         #[arg(short, long, default_value_t = 3)]
-        depth: usize,
-        /// Rows in the biggest-apps table, and entries per folder
-        #[arg(long, default_value_t = 12)]
-        top: usize,
+        keep: usize,
+        /// Also keep generations younger than this (7d, 12h, 2w; 0 = no time window)
+        #[arg(long, default_value = "7d")]
+        keep_since: String,
+        /// Also remove `result` links and direnv shells in your home that pin old builds
+        #[arg(long)]
+        roots: bool,
+        /// Afterwards, deduplicate identical store files (nix-store --optimise; slow)
+        #[arg(long)]
+        optimise: bool,
+        /// Only show what would be freed
+        #[arg(long)]
+        dry: bool,
+        /// Clean all of it without asking (needed without a terminal)
+        #[arg(short, long)]
+        yes: bool,
     },
 
     /// Search nixpkgs (the same revision your system uses)

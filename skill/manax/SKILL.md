@@ -81,7 +81,8 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
 | update everything / one input | `mx update` / `mx update <input>` |
 | revert the last manax change | `mx undo` |
 | try something without installing | `mx try <app>` |
-| what takes disk space / what to clean | `mx disk` (read-only), `mx disk <folder>` |
+| what takes disk space | `mx disk` (read-only), `mx disk -l`, `mx disk <folder>` |
+| free disk space | `mx clean --dry` to show, then ask the user; `mx clean -y` cleans all (system generations need sudo) |
 
 Profiles: `mx list` shows them; use an existing one that fits. `-p <new>` creates one
 (in a terminal manax asks first).

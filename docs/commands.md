@@ -31,7 +31,10 @@ Commands:
   disable      Turn profiles off: uninstalls their apps
   profile      Create or delete profiles
   info         Details about one app
-  disk         Where the disk space goes: disks, folders, the Nix store, apps by profile [alias: du]
+  disk         Where the disk space goes: disks, the biggest folders, and what the Nix store holds
+               [alias: du]
+  clean        Free disk space: old generations (keeping the newest), old profiles, Nix garbage.
+               Shows what each step frees and asks first [alias: gc]
   search       Search nixpkgs (the same revision your system uses) [alias: s]
   try          Open a shell with apps without installing them
   ignore       Hide things from the no-profile list (or show them again with --undo)
@@ -890,17 +893,52 @@ Options:
 ## `mx disk`
 
 ```
-Where the disk space goes: disks, folders, the Nix store, apps by profile
+Where the disk space goes: disks, the biggest folders, and what the Nix store holds
 
 Usage: mx disk [OPTIONS] [DIR]
 
 Arguments:
   [DIR]
-          Show this folder as a tree instead
+          Show this folder instead of every disk
 
 Options:
+  -l, --largest
+          Like dust: the biggest folders anywhere, however deep, instead of level by level
+
+      --repo <DIR>
+          nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/manax/config.toml]
+          
+          [env: MANAX_REPO=]
+
   -d, --depth <DEPTH>
-          Folder levels to show (with a folder)
+          Levels to show below each mount or the folder [default: 3]
+
+      --host <NAME>
+          Host in hosts/<name> [default: this machine's hostname]
+          
+          [env: MANAX_HOST=]
+
+  -n, --no-apply
+          Only edit the config; apply later with `mx rebuild`
+
+      --top <TOP>
+          Entries per folder [default: 6]; with --largest, lines in all [default: a screenful]
+
+  -h, --help
+          Print help
+```
+
+## `mx clean`
+
+```
+Free disk space: old generations (keeping the newest), old profiles, Nix garbage. Shows what each
+step frees and asks first
+
+Usage: mx clean [OPTIONS]
+
+Options:
+  -k, --keep <KEEP>
+          Generations to keep per profile, newest first (the current one always stays)
           
           [default: 3]
 
@@ -914,13 +952,25 @@ Options:
           
           [env: MANAX_HOST=]
 
-      --top <TOP>
-          Rows in the biggest-apps table, and entries per folder
+      --keep-since <KEEP_SINCE>
+          Also keep generations younger than this (7d, 12h, 2w; 0 = no time window)
           
-          [default: 12]
+          [default: 7d]
 
   -n, --no-apply
           Only edit the config; apply later with `mx rebuild`
+
+      --roots
+          Also remove `result` links and direnv shells in your home that pin old builds
+
+      --optimise
+          Afterwards, deduplicate identical store files (nix-store --optimise; slow)
+
+      --dry
+          Only show what would be freed
+
+  -y, --yes
+          Clean all of it without asking (needed without a terminal)
 
   -h, --help
           Print help
