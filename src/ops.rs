@@ -305,6 +305,7 @@ pub(crate) fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
         return Ok(());
     }
     step(&format!("activating ({verb}, needs sudo)"));
+    sys::sudo_auth()?;
     if mode != Mode::Test {
         run(Command::new("sudo")
             .args([
@@ -317,22 +318,35 @@ pub(crate) fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
     }
     // Like nixos-rebuild: run the switch as its own unit, so it finishes even if the
     // terminal or session that started it goes away.
-    let result = run(Command::new("sudo")
-        .args([
-            "systemd-run",
-            "-E",
-            "LOCALE_ARCHIVE",
-            "-E",
-            "NIXOS_INSTALL_BOOTLOADER",
-            "--collect",
-            "--no-ask-password",
-            "--pipe",
-            "--quiet",
-            "--service-type=exec",
-            "--unit=manax-switch-to-configuration",
-        ])
-        .arg(new.join("bin/switch-to-configuration"))
-        .arg(verb));
+    let result = progress::command_box(
+        &format!("activating the new system ({verb})"),
+        Command::new("sudo")
+            .args([
+                "systemd-run",
+                "-E",
+                "LOCALE_ARCHIVE",
+                "-E",
+                "NIXOS_INSTALL_BOOTLOADER",
+                "--collect",
+                "--no-ask-password",
+                "--pipe",
+                "--quiet",
+                "--service-type=exec",
+                "--unit=manax-switch-to-configuration",
+            ])
+            .arg(new.join("bin/switch-to-configuration"))
+            .arg(verb),
+        progress::Watch::default(),
+    );
+    if let Ok(out) = &result {
+        // the box hid the output; keep what needs attention
+        for l in out.lines().filter(|l| {
+            let l = l.to_lowercase();
+            l.contains("warning") || l.contains("failed") || l.contains("error")
+        }) {
+            warn(l.trim());
+        }
+    }
     if let Err(e) = result {
         // Activation can fail *after* switching (a service that won't start). The new
         // system is live then, so the config must stay as it is.
@@ -346,6 +360,18 @@ pub(crate) fn rebuild_system(ctx: &Ctx, mode: Mode) -> Result<()> {
     }
     if let Some(b) = before {
         crate::diff::summarize("system", &b, &new, "etc/manax/state.json");
+    }
+    // flatpaks download after the switch (the module keeps the installer from blocking
+    // it): follow the installer so it doesn't look stuck
+    if mode != Mode::Boot {
+        match progress::follow_unit(
+            "installing flatpaks from Flathub",
+            "flatpak-managed-install.service",
+        ) {
+            Ok(true) => println!("{} flatpaks installed", green("✓")),
+            Ok(false) => {}
+            Err(e) => warn(&format!("{e:#}; the system itself is active")),
+        }
     }
     Ok(())
 }
@@ -673,7 +699,10 @@ pub fn add(ctx: &Ctx, mut a: AddArgs) -> Result<()> {
             }
         } else if let Some(url) = &a.appimage {
             step(&format!("downloading {url} to get its hash"));
-            let out = capture(nix().args(["store", "prefetch-file", "--json", url]))?;
+            let out = progress::nix_build(
+                "downloading",
+                nix().args(["store", "prefetch-file", "--json", url]),
+            )?;
             let json: serde_json::Value = serde_json::from_str(&out)?;
             spec.source = "appimage".into();
             spec.url = Some(url.clone());
@@ -821,7 +850,12 @@ pub(crate) fn add_flake_input(s: &mut Session, name: &str, url: &str, follows: b
         capture(git(&s.ctx.repo).args(["add", "-N", "--"]).args(&new))?;
     }
     step(&format!("locking new flake input {name}"));
-    if let Err(e) = run(nix().args(["flake", "lock"]).arg(&s.ctx.repo)) {
+    if let Err(e) = progress::nix_build(
+        "locking flake inputs",
+        nix().args(["flake", "lock"]).arg(&s.ctx.repo),
+    )
+    .map(drop)
+    {
         s.restore();
         return Err(e);
     }
@@ -960,7 +994,12 @@ fn remove_flake_input(s: &mut Session, name: &str) -> Result<()> {
     s.touch(s.ctx.repo.join("flake.lock"));
     std::fs::write(&path, lines.join("\n") + "\n")?;
     step(&format!("dropping flake input {name}"));
-    if let Err(e) = run(nix().args(["flake", "lock"]).arg(&s.ctx.repo)) {
+    if let Err(e) = progress::nix_build(
+        "locking flake inputs",
+        nix().args(["flake", "lock"]).arg(&s.ctx.repo),
+    )
+    .map(drop)
+    {
         s.restore();
         return Err(e);
     }
@@ -1036,7 +1075,10 @@ fn remove_outside(ctx: &Ctx, cat: &Catalog, host: &HostCfg, app: &str) -> Result
     };
     match st.kind.as_str() {
         "nix profile" => {
-            run(nix().args(["profile", "remove", app]))?;
+            progress::nix_build(
+                "removing from nix profile",
+                nix().args(["profile", "remove", app]),
+            )?;
             println!("{} removed {app} (nix profile)", green("✓"));
         }
         "~/.local/bin" | "~/Applications" => {
@@ -1217,11 +1259,14 @@ pub fn update(ctx: &Ctx, inputs: &[String]) -> Result<()> {
             inputs.join(", ")
         }
     ));
-    run(nix()
-        .args(["flake", "update"])
-        .args(inputs)
-        .arg("--flake")
-        .arg(&ctx.repo))?;
+    progress::nix_build(
+        "updating flake inputs",
+        nix()
+            .args(["flake", "update"])
+            .args(inputs)
+            .arg("--flake")
+            .arg(&ctx.repo),
+    )?;
     if std::fs::read(&lock).ok() == old {
         note("already up to date");
         return Ok(());

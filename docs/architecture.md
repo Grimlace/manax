@@ -61,7 +61,7 @@ Design points:
 | `ops.rs` | the commands. `Session` = edit → stage → apply → commit, or restore |
 | `disk.rs` | `mx disk`: the store graph (base system / apps / old roots / garbage), mounts, `du` trees, both layouts, bars |
 | `clean.rs` | `mx clean`: generations to keep, what each step frees (simulated on the store graph), then nix-env / nix-store --gc |
-| `progress.rs` | runs nix with `--log-format internal-json` and draws the progress box |
+| `progress.rs` | the progress boxes: nix (`--log-format internal-json`), any other command, a background systemd unit |
 | `diff.rs` | the per-app summary after a build (`nix path-info -r --json`) |
 | `scan.rs` | finds things outside the config (system GUI apps, `nix profile`, flatpaks, AppImages, `~/.local/bin`) |
 | `flake.rs` | `mx flake`: URL normalization, `nix flake show` probing, the no-flake fallbacks, local files and dirs |
@@ -96,18 +96,40 @@ custom files), which snapshots it. `finish()` then:
 6. **On failure** restores every snapshot and re-stages. **On success** commits with
    `manax: <messages>`.
 
-### The progress box
+### Progress boxes
 
-`progress::nix_build` runs nix with `--log-format internal-json` and parses the
-activity stream:
+Long steps draw a box on stderr, redrawn in place and cleared when done. On failure the
+box goes away and the full error is printed. Without a terminal, commands just run with
+their own output.
 
-- **activities:** CopyPath 100, FileTransfer 101, CopyPaths 103, Builds 104, Build 105,
-  Substitute 108;
-- **results:** BuildLog 101, SetPhase 104, Progress 105, SetExpected 106.
+- **`nix_build`** runs any nix command (build, `flake lock`/`update`,
+  `store prefetch-file`, `profile remove`) with `--log-format internal-json` and parses
+  the activity stream:
+  - activities: CopyPath 100, FileTransfer 101, CopyPaths 103, Builds 104, Build 105,
+    Substitute 108;
+  - results: BuildLog 101, SetPhase 104, Progress 105, SetExpected 106.
 
-It keeps a few active lines and redraws them in place every 100 ms. On failure it
-prints nix's error messages, or the tail of the build log. Without a terminal it just
-runs the command.
+  The header has paths done, bytes downloaded of the expected total (Realise's
+  SetExpected for FileTransfer), speed over the last 4 s and time left. Below it, one
+  line per download with its own bar, named after the store path it belongs to
+  (following `parent` from FileTransfer up to its Substitute/CopyPath), then builds
+  with their phase, then substitutions that are unpacking. As many lines as the
+  terminal allows (up to 8), then "+N more". On failure it prints nix's error
+  messages, or the tail of the build log.
+- **`command_box`** runs any other command (activation, `nix-store --gc`,
+  `--optimise`, `flatpak uninstall`) and shows its last lines, an optional header
+  computed from the output (paths deleted) and, when asked, the machine's download
+  speed from `/proc/net/dev`. Activation asks for sudo first (`sudo -v`), since the
+  box has no terminal input.
+- **`follow_unit`** follows a unit that activation started in the background (the
+  flatpak installer, made `Type=exec` by the module so the switch doesn't wait for
+  it): its journal (`_SYSTEMD_INVOCATION_ID`), what is installed so far, and the bytes
+  it downloaded (the unit's `IPIngressBytes` with IP accounting, otherwise the
+  machine's).
+
+Replaying a recorded nix log through the renderer:
+`MANAX_REPLAY=<log> cargo test replay -- --ignored --nocapture`, where each line is
+`<unix seconds>\t<nix line>`.
 
 ### Prompts
 

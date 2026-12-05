@@ -20,7 +20,7 @@ use std::process::{Command, Stdio};
 const PARTIAL: [&str; 8] = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
 
 /// A bar `width` cells wide, filled to `frac`, with 1/8-cell precision.
-fn bar(frac: f64, width: usize, paint: fn(&str) -> String) -> String {
+pub(crate) fn bar(frac: f64, width: usize, paint: fn(&str) -> String) -> String {
     let eighths = (frac.clamp(0.0, 1.0) * width as f64 * 8.0).round() as usize;
     let (full, rest) = (eighths / 8, eighths % 8);
     let mut s = "█".repeat(full.min(width));

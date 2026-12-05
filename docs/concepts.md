@@ -70,7 +70,9 @@ Every changing command runs the same steps:
 3. **Build and apply.**
    - Only app-profile apps changed: just the app profile is built.
    - Otherwise: the app profile first, then the system.
-   - A progress box shows downloads and builds in place while nix runs. Afterwards
+   - A progress box shows every running download (with its own bar, total speed and
+     time left) and build in place while nix runs; activation, flatpak installs and
+     garbage collection get one too. Afterwards
      manax prints one row per app that changed (size, dependencies) and disk use
      before → after.
 4. **Commit** the files with a message starting with `manax:`.

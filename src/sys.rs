@@ -177,3 +177,9 @@ pub fn store_root(path: &Path) -> Option<(String, String)> {
     let name = base.split_once('-')?.1;
     Some((format!("/nix/store/{base}"), name.to_string()))
 }
+
+/// Ask for the sudo password now (with the terminal), so commands run later in a
+/// progress box (no terminal input) don't need it.
+pub fn sudo_auth() -> Result<()> {
+    run(Command::new("sudo").arg("-v"))
+}

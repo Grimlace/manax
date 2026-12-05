@@ -493,31 +493,38 @@ pub fn run_clean(o: Opts) -> Result<()> {
     if system_changed {
         // drop the deleted generations from the boot menu, like nixos-rebuild boot does
         step("updating the boot menu");
-        if let Err(e) =
-            run(Command::new("sudo")
-                .args(["/run/current-system/bin/switch-to-configuration", "boot"]))
-        {
+        if let Err(e) = crate::sys::sudo_auth().and_then(|()| {
+            crate::progress::command_box(
+                "updating the boot menu",
+                Command::new("sudo")
+                    .args(["/run/current-system/bin/switch-to-configuration", "boot"]),
+                crate::progress::Watch::default(),
+            )
+        }) {
             warn(&format!(
                 "boot menu not updated ({e:#}); the next rebuild does it"
             ));
         }
     }
     step("collecting garbage (can take a minute)");
-    let out = Command::new("nix-store").arg("--gc").output()?;
-    let text =
-        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
-        bail!(
-            "nix-store --gc failed: {}",
-            text.lines().last().unwrap_or("")
-        );
-    }
+    let text = crate::progress::command_box(
+        "collecting garbage",
+        Command::new("nix-store").arg("--gc"),
+        crate::progress::Watch {
+            summary: Some(deleted_so_far),
+            ..Default::default()
+        },
+    )?;
     if let Some(line) = text.lines().rev().find(|l| l.contains("freed")) {
         note(line.trim());
     }
     if o.optimise {
         step("deduplicating identical files (nix-store --optimise; slow)");
-        run(Command::new("nix-store").arg("--optimise"))?;
+        crate::progress::command_box(
+            "deduplicating",
+            Command::new("nix-store").arg("--optimise"),
+            crate::progress::Watch::default(),
+        )?;
     }
     let after = free_space();
     match (before, after) {
@@ -537,6 +544,16 @@ pub fn run_clean(o: Opts) -> Result<()> {
 fn free_space() -> Option<u64> {
     let out = capture(Command::new("df").args(["-B1", "--output=avail", "/nix/store"])).ok()?;
     out.lines().nth(1)?.trim().parse().ok()
+}
+
+/// Header for the garbage collection box: "✗ 1204 paths deleted".
+fn deleted_so_far(log: &[String]) -> String {
+    let n = log.iter().filter(|l| l.starts_with("deleting '")).count();
+    if n == 0 {
+        "finding what's unused".into()
+    } else {
+        format!("✗ {n} paths deleted")
+    }
 }
 
 #[cfg(test)]

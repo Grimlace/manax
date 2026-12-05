@@ -35,11 +35,18 @@ Only system changes need sudo, and only for activation: building runs as you. Wh
 sudo can't be answered (agents, scripts), use `mx -n <command>` and then run
 `mx rebuild` yourself.
 
-## Flatpaks fail the switch when offline
+## Flatpaks: the switch seems stuck, or fails offline
 
-nix-flatpak's installer runs during the switch and fails when Flathub is unreachable.
-The manax module disables that installer when no flatpaks are declared. With flatpaks
-declared, switch again once you're online.
+nix-flatpak installs flatpaks with a systemd service that runs during the switch. Out of
+the box it is a oneshot, so the switch waits, silently, until every flatpak and runtime
+is downloaded (it can look stuck at "restarting sysinit-reactivation.target"). The
+manax module makes it a normal service, so the switch finishes right away, and `mx`
+then shows the installer in its own box: what it is installing, how much it downloaded
+and how fast. Stopping `mx` there (Ctrl-C) doesn't stop the install; follow it with
+`journalctl -fu flatpak-managed-install`.
+
+The installer fails when Flathub is unreachable. The manax module disables it when no
+flatpaks are declared. With flatpaks declared, switch again once you're online.
 
 ## An AppImage download wasn't picked up
 

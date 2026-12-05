@@ -117,7 +117,12 @@ pub fn uninstall(id: &str) -> Result<()> {
     } else if installation == "system" {
         c.arg("--system");
     }
-    crate::sys::run(c.arg(id))
+    crate::progress::command_box(
+        &format!("uninstalling {id}"),
+        c.arg(id),
+        crate::progress::Watch::default(),
+    )
+    .map(drop)
 }
 
 pub fn print_search(query: &str, in_catalog: &dyn Fn(&str) -> bool) -> Result<()> {

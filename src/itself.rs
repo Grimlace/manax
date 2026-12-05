@@ -8,7 +8,7 @@
 //!   # manax:begin output  ...   # manax:end output
 use crate::ctx::Ctx;
 use crate::files::{Catalog, HostCfg, Spec};
-use crate::sys::{capture, git, nix, run};
+use crate::sys::{capture, git, nix};
 use crate::ui::{self, bold, dim, green, note, step, warn};
 use anyhow::{Context, Result, bail};
 use std::path::{Path, PathBuf};
@@ -415,7 +415,10 @@ pub fn remove(ctx: &Ctx) -> Result<()> {
         }
         capture(git(&ctx.repo).args(["add", "-A", "--"]).args(snap.paths()))?;
         step("updating flake.lock");
-        run(nix().args(["flake", "lock"]).arg(&ctx.repo))?;
+        crate::progress::nix_build(
+            "locking flake inputs",
+            nix().args(["flake", "lock"]).arg(&ctx.repo),
+        )?;
         capture(git(&ctx.repo).args(["add", "--", "flake.lock"]))?;
         if ctx.no_apply {
             return Ok(());

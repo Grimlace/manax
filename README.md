@@ -14,7 +14,8 @@ manax gives a NixOS flake a package-manager feel without giving up declarative c
   `git commit`s. If the build fails, the files go back as they were.
 - **Fast and sudo-free for most apps**: ordinary apps live in a user Nix profile, so
   adding one rebuilds that profile in seconds instead of the whole system.
-- **Readable output**: tables, a small in-place progress box while nix builds, and a
+- **Readable output**: tables, in-place progress boxes (every download with its bar, speed and time
+  left; builds; activation; flatpak installs), and a
   per-app summary (size, dependencies, disk use before → after) instead of a wall of
   store paths.
 - **Sees everything**: `mx list` also shows AppImages, flatpaks and `nix profile`

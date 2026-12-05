@@ -50,6 +50,10 @@ in {
     (if flatpaks != [ ] then {
       services.flatpak.enable = true;
       services.flatpak.packages = flatpaks;    # needs nix-flatpak's NixOS module
+      # The installer is a oneshot, so the switch would wait (silently) until every
+      # flatpak and runtime is downloaded. Let the switch finish; `mx` shows the
+      # installer's progress afterwards instead.
+      systemd.services.flatpak-managed-install.serviceConfig.Type = lib.mkForce "exec";
     } else {
       # nix-flatpak's installer service still runs with nothing declared, and fails the
       # whole switch when flathub is unreachable. Nothing to install -> don't run it.

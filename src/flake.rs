@@ -393,7 +393,10 @@ fn no_flake(
 
 pub fn appimage_spec(url: &str, version: &str) -> Result<Spec> {
     step(&format!("downloading {url} to get its hash"));
-    let out = capture(nix().args(["store", "prefetch-file", "--json", url]))?;
+    let out = crate::progress::nix_build(
+        "downloading",
+        nix().args(["store", "prefetch-file", "--json", url]),
+    )?;
     let json: serde_json::Value = serde_json::from_str(&out)?;
     let mut s = Spec::nixpkgs();
     s.source = "appimage".into();
