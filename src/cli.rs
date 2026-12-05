@@ -182,7 +182,7 @@ pub struct AddArgs {
     /// App name (for nixpkgs apps: the attribute, e.g. `obs-studio`)
     pub app: String,
 
-    /// Profile to put it in (created if it doesn't exist)
+    /// Profile to put it in (a new name is created; in a terminal manax asks first). Left out: asked
     #[arg(short, long)]
     pub profile: Option<String>,
 

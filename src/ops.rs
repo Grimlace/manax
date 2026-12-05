@@ -441,7 +441,7 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
             }
             return Ok(());
         }
-        bail!("'{app}' isn't in the catalog. Search nixpkgs: pkg search {app}");
+        bail!("'{app}' isn't in the catalog. Search nixpkgs: mx search {app}");
     }
     let spec = s.cat.spec(app);
     let st = Status::of(&s.cat, &s.host, &running, app);
@@ -713,7 +713,7 @@ pub fn add(ctx: &Ctx, mut a: AddArgs) -> Result<()> {
         let attr = spec.attr.clone().unwrap_or_else(|| app.to_string());
         let expr = format!("{}.pkgs.{attr}.name", ctx.flake_attr());
         if capture(nix().args(["eval", "--raw", &expr])).is_err() {
-            bail!("'{attr}' isn't in nixpkgs. Find the right name with: pkg search {app}");
+            bail!("'{attr}' isn't in nixpkgs. Find the right name with: mx search {app}");
         }
     }
 

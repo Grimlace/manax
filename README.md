@@ -191,7 +191,10 @@ mx undo                            # revert the last manax commit and rebuild
 mx -n add something                # any change: edit and stage only, apply later
 ```
 
-All commands and options: `mx --help`, `mx <command> --help`.
+All commands and options: `mx --help`, `mx <command> --help`, or the [command reference](docs/commands.md).
+
+**Full documentation is in [docs/](docs/README.md)**: concepts, every source, the file
+format, AppImages, prompts and scripting, architecture and development.
 
 ## How it works
 
