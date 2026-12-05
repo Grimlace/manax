@@ -16,6 +16,7 @@ The [README](../README.md) is the short version. These pages go deeper.
 | [AppImages](appimages.md) | The download watcher, launcher entries, and making AppImages declarative with a source that follows releases |
 | [File format](file-format.md) | Every key in `catalog.toml` and `hosts/<host>/packages.toml` |
 | [Prompts and scripting](prompts-and-scripting.md) | When manax asks, what happens without a terminal, `-n`, coding agents |
+| [Disk space](disk.md) | `mx disk`: disks, the biggest folders, what the Nix store holds and why, space per profile and per app |
 | [Removing manax](removing-manax.md) | `mx remove manax`: keep your apps as a plain NixOS module, or remove them too |
 | [Troubleshooting](troubleshooting.md) | Apps not on PATH, sudo, failed builds, flatpak errors |
 | [Command reference](commands.md) | Every command and option (generated from `--help`) |

@@ -31,6 +31,7 @@ Commands:
   disable      Turn profiles off: uninstalls their apps
   profile      Create or delete profiles
   info         Details about one app
+  disk         Where the disk space goes: disks, folders, the Nix store, apps by profile [alias: du]
   search       Search nixpkgs (the same revision your system uses) [alias: s]
   try          Open a shell with apps without installing them
   ignore       Hide things from the no-profile list (or show them again with --undo)
@@ -878,6 +879,45 @@ Options:
           Host in hosts/<name> [default: this machine's hostname]
           
           [env: MANAX_HOST=]
+
+  -n, --no-apply
+          Only edit the config; apply later with `mx rebuild`
+
+  -h, --help
+          Print help
+```
+
+## `mx disk`
+
+```
+Where the disk space goes: disks, folders, the Nix store, apps by profile
+
+Usage: mx disk [OPTIONS] [DIR]
+
+Arguments:
+  [DIR]
+          Show this folder as a tree instead
+
+Options:
+  -d, --depth <DEPTH>
+          Folder levels to show (with a folder)
+          
+          [default: 3]
+
+      --repo <DIR>
+          nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/manax/config.toml]
+          
+          [env: MANAX_REPO=]
+
+      --host <NAME>
+          Host in hosts/<name> [default: this machine's hostname]
+          
+          [env: MANAX_HOST=]
+
+      --top <TOP>
+          Rows in the biggest-apps table, and entries per folder
+          
+          [default: 12]
 
   -n, --no-apply
           Only edit the config; apply later with `mx rebuild`

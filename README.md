@@ -177,6 +177,8 @@ mx disable media --keep gimp       # ...except some apps
 mx enable media
 mx profile add music -d "Players and tools"
 mx ignore some-dependency          # hide something from `mx list`
+mx disk                            # where the disk space goes: folders, the Nix store, profiles, apps
+mx disk ~/Games                    # one folder as a tree
 ```
 
 ### Rebuild, update, undo

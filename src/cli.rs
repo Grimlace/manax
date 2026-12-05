@@ -110,6 +110,19 @@ pub enum Cmd {
     /// Details about one app
     Info { app: String },
 
+    /// Where the disk space goes: disks, folders, the Nix store, apps by profile
+    #[command(visible_alias = "du")]
+    Disk {
+        /// Show this folder as a tree instead
+        dir: Option<std::path::PathBuf>,
+        /// Folder levels to show (with a folder)
+        #[arg(short, long, default_value_t = 3)]
+        depth: usize,
+        /// Rows in the biggest-apps table, and entries per folder
+        #[arg(long, default_value_t = 12)]
+        top: usize,
+    },
+
     /// Search nixpkgs (the same revision your system uses)
     #[command(visible_alias = "s")]
     Search {

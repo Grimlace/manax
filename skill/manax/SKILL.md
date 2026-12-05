@@ -36,7 +36,7 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
 
 - **Read before you change.** Safe, read-only: `mx list`, `mx list <profile>`,
   `mx info <app>`, `mx search <words>`, `mx fk search <words>`, `mx flake show <thing>`,
-  `mx flake ls`, `mx ap ls`, `mx fk ls`, `mx rebuild build`.
+  `mx flake ls`, `mx ap ls`, `mx fk ls`, `mx disk`, `mx rebuild build`.
 - **Changing commands commit to the user's repo and change the machine.** Do what the
   user asked, nothing more. Ask before `remove`, `disable`, `profile rm`, `update`, `undo`.
 - **No terminal = no questions.** When a name is ambiguous, manax prints a numbered table
@@ -81,6 +81,7 @@ So the repo and the machine always agree, and `mx undo` reverts the last change.
 | update everything / one input | `mx update` / `mx update <input>` |
 | revert the last manax change | `mx undo` |
 | try something without installing | `mx try <app>` |
+| what takes disk space / what to clean | `mx disk` (read-only), `mx disk <folder>` |
 
 Profiles: `mx list` shows them; use an existing one that fits. `-p <new>` creates one
 (in a terminal manax asks first).
