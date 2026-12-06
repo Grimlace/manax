@@ -34,7 +34,7 @@ impl<'a> Session<'a> {
         })
     }
 
-    fn msg(&mut self, m: impl Into<String>) {
+    pub(crate) fn msg(&mut self, m: impl Into<String>) {
         self.msgs.push(m.into());
     }
 
@@ -496,6 +496,18 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
         ("source", spec.source.clone()),
         ("from", spec.origin(app)),
         (
+            "settings",
+            if spec.settings.is_empty() {
+                String::new()
+            } else {
+                spec.settings
+                    .iter()
+                    .map(|(k, v)| format!("{k} = {}", v.to_string().trim()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            },
+        ),
+        (
             "goes into",
             if spec.is_system() {
                 "the system (changes need sudo)".into()
@@ -528,6 +540,7 @@ pub fn info(ctx: &Ctx, app: &str) -> Result<()> {
     if let Some(d) = declared_in(ctx, app) {
         rows.push(("also in", d));
     }
+    rows.retain(|(k, v)| *k != "settings" || !v.is_empty());
     ui::kv_table(app, &rows);
     Ok(())
 }
@@ -924,12 +937,12 @@ pub fn remove(ctx: &Ctx, apps: &[String]) -> Result<()> {
         s.host.forget(app);
         s.cat.forget(app);
         s.msg(format!("remove {app}"));
-        if spec.source == "flake" {
-            let input = spec.input.clone().unwrap_or_else(|| app.clone());
-            let used = s.cat.all_apps().iter().any(|a| {
-                let o = s.cat.spec(a);
-                o.source == "flake" && o.input.as_deref().unwrap_or(a) == input
-            });
+        if let Some(input) = spec.flake_input(app) {
+            let used = s
+                .cat
+                .all_apps()
+                .iter()
+                .any(|a| s.cat.spec(a).flake_input(a).as_deref() == Some(input.as_str()));
             if used {
                 note(&format!(
                     "the flake input '{input}' stays: other apps use it"

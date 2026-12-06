@@ -9,6 +9,7 @@ mod files;
 mod flake;
 mod flatpak;
 mod itself;
+mod nixmod;
 mod ops;
 mod progress;
 mod scan;
@@ -154,9 +155,10 @@ fn run(cli: Cli) -> anyhow::Result<()> {
                     profile,
                     name,
                     packages,
+                    module,
                     yes,
                 },
-        } => flake::add(&ctx, &thing, profile, name, &packages, yes),
+        } => flake::add(&ctx, &thing, profile, name, &packages, module, yes),
         Cmd::Flake {
             cmd: FlakeCmd::Show { thing },
         } => flake::show(&thing),
@@ -193,6 +195,12 @@ fn run(cli: Cli) -> anyhow::Result<()> {
             cmd: ProfileCmd::Rm { name },
         } => ops::profile_rm(&ctx, &name),
         Cmd::Info { app } => ops::info(&ctx, &app),
+        Cmd::Set {
+            app,
+            option,
+            value,
+            unset,
+        } => nixmod::set(&ctx, &app, option.as_deref(), value.as_deref(), unset),
         Cmd::Search { query } => ops::search(&ctx, &query),
         Cmd::Try { apps } => ops::try_apps(&ctx, &apps),
         Cmd::Ignore { names, undo } => ops::ignore(&ctx, &names, undo),

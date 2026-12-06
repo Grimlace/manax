@@ -10,7 +10,7 @@ nixpkgs attribute of the same name.
 | `custom` | `mx flake add ./file.nix`, `mx add <app> --custom` | app profile | — (`packages/custom/<app>.nix`) |
 | `appimage` | `mx ap keep <app> [source]`, `mx add <app> --appimage <url>` | app profile | `url`, `hash`, `version`, `repo`, `asset` |
 | `flatpak` | `mx fk add <name>`, `mx add <app> --flatpak <id>` | system | `id`, `origin` |
-| `nixos` | `mx add <app> --nixos <option>` | system | `enable`, `match` |
+| `nixos` | `mx add <app> --nixos <option>`, `mx flake add <url> --module` | system | `enable`, `match`, `input` + `module`, `settings` (`mx set`) |
 
 Add `system = true` (`--system`) to put an app-profile app into the system instead.
 
@@ -100,3 +100,62 @@ mx add gamemode --nixos programs.gamemode.enable -p gaming
 
 Each listed option is set to `true`. `match` lists names that `mx list` recognizes the
 app by. It defaults to the app name.
+
+### Options: `mx set`
+
+Any NixOS-option app can carry more options than `enable`. `mx set` lists, shows and
+changes them; they are stored under `[apps.<name>.settings]` and set only while the app
+is installed:
+
+```sh
+mx set steam                                   # every option under programs.steam
+mx set steam remotePlay.openFirewall           # one option: type, default, description
+mx set steam remotePlay.openFirewall true      # set it (and rebuild)
+mx set steam remotePlay.openFirewall --unset   # back to the default
+```
+
+An option name is first tried relative to the app (`programs.steam.` + the name), then
+as a full path (`services.upower.enable`), and nix is asked which one exists before
+anything is saved. Values are TOML: `true`, `3`, `"text"`, `["a", "b"]`,
+`{ key = "v" }`; anything that isn't valid TOML is taken as text. For Nix expressions
+(`pkgs.foo`, functions, `mkForce`) write a module by hand instead.
+
+## NixOS modules from flakes
+
+A flake can ship a NixOS module instead of (or besides) packages: a shell like dux,
+a service, a game launcher with system tweaks. manax can import it, turn it on and set
+its options:
+
+```sh
+mx flake show github:duxlabs-dev/dux-shell                   # lists its NixOS modules
+mx flake add github:duxlabs-dev/dux-shell --module dank-material-shell --name dux-shell -p desktop
+mx set dux-shell systemd.enable true
+```
+
+`mx flake add`:
+
+1. picks the module: the one given to `--module`, the only one, or asks. When a flake
+   has packages and modules and you give neither `--package` nor `--module`, it asks
+   which you want;
+2. reuses a flake input that already points at the URL (whatever its name), or adds
+   one;
+3. refuses when your config already imports that module by hand. A module can't be
+   imported twice: delete that import (and its settings) first, then add it and move
+   the settings to `mx set`;
+4. asks nix which `enable` options the module declares (under `programs`, `services`,
+   `hardware`, `virtualisation`, `security`) and turns that one on, or asks when there
+   are several.
+
+```toml
+[apps.dux-shell]
+source = "nixos"
+input = "dms"
+module = "dank-material-shell"          # inputs.dms.nixosModules.dank-material-shell
+enable = ["programs.dank-material-shell.enable"]
+
+[apps.dux-shell.settings]
+"programs.dank-material-shell.systemd.enable" = true
+```
+
+The module is imported only while the app is installed. Removing the app drops the
+import and the settings, and offers to remove the flake input if nothing else uses it.

@@ -131,6 +131,8 @@ mx flake add ./my-tool.nix -p dev            # a package you wrote (copied into 
 mx flake show github:owner/repo              # what it offers, without adding
 
 mx add steam --nixos programs.steam.enable -p gaming   # apps that are NixOS options
+mx flake add github:owner/shell --module -p desktop   # a NixOS module from a flake
+mx set steam remotePlay.openFirewall true             # an option of a NixOS app
 mx add wine --attr wineWow64Packages.staging -p gaming # attr differs from the name
 ```
 

@@ -125,6 +125,7 @@ fn apps_module(cat: &Catalog, host: &HostCfg, flatpak_module: bool) -> (String, 
     let mut pkgs: Vec<String> = vec![];
     let mut options: Vec<String> = vec![];
     let mut flatpaks: Vec<String> = vec![];
+    let mut imports: Vec<String> = vec![];
     let mut custom = false;
     let apps: Vec<String> = cat
         .all_apps()
@@ -155,8 +156,19 @@ fn apps_module(cat: &Catalog, host: &HostCfg, flatpak_module: bool) -> (String, 
                 pkgs.push(format!("(callCustom ../../packages/custom/{app}.nix)"));
             }
             "nixos" => {
-                for o in &s.enable {
-                    let line = format!("  {o} = true;");
+                if let Some(m) = &s.module {
+                    imports.push(format!(
+                        "inputs.{}.nixosModules.{}",
+                        attr(s.input.as_deref().unwrap_or(app)),
+                        attr(m)
+                    ));
+                }
+                let lines = s.enable.iter().map(|o| format!("  {o} = true;")).chain(
+                    s.settings
+                        .iter()
+                        .map(|(o, v)| format!("  {} = {};", o.split('.').map(attr).collect::<Vec<_>>().join("."), nix_value(v))),
+                );
+                for line in lines {
                     if !options.contains(&line) {
                         options.push(line);
                     }
@@ -179,7 +191,11 @@ fn apps_module(cat: &Catalog, host: &HostCfg, flatpak_module: bool) -> (String, 
              else pkgs.callPackage f (lib.optionalAttrs (args ? inputs) { inherit inputs; });\nin\n",
         );
     }
-    out.push_str("{\n  environment.systemPackages = [\n");
+    out.push_str("{\n");
+    if !imports.is_empty() {
+        out.push_str(&format!("  imports = [ {} ];\n\n", imports.join(" ")));
+    }
+    out.push_str("  environment.systemPackages = [\n");
     for p in &pkgs {
         out.push_str(&format!("    {p}\n"));
     }
@@ -473,4 +489,65 @@ pub fn remove(ctx: &Ctx) -> Result<()> {
         )
     );
     Ok(())
+}
+
+/// A TOML value written as Nix.
+fn nix_value(v: &toml_edit::Value) -> String {
+    use toml_edit::Value as V;
+    match v {
+        V::String(s) => nix_str(s.value()),
+        V::Integer(i) => i.value().to_string(),
+        V::Float(f) => f.value().to_string(),
+        V::Boolean(b) => b.value().to_string(),
+        V::Datetime(d) => nix_str(&d.value().to_string()),
+        V::Array(a) => format!(
+            "[ {} ]",
+            a.iter().map(nix_value).collect::<Vec<_>>().join(" ")
+        ),
+        V::InlineTable(t) => format!(
+            "{{ {} }}",
+            t.iter()
+                .map(|(k, v)| format!("{} = {};", attr(k), nix_value(v)))
+                .collect::<Vec<_>>()
+                .join(" ")
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn apps_module_keeps_modules_and_settings() {
+        let dir = std::env::temp_dir().join(format!("manax-itself-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("catalog.toml"),
+            "[profiles.desktop]\napps = [\"dux-shell\"]\n\n[apps.dux-shell]\nsource = \"nixos\"\ninput = \"dms\"\nmodule = \"dank-material-shell\"\nenable = [\"programs.dank-material-shell.enable\"]\n\n[apps.dux-shell.settings]\n\"programs.dank-material-shell.systemd.target\" = \"niri.service\"\n\"programs.dank-material-shell.plugins\" = { a = true }\n",
+        )
+        .unwrap();
+        std::fs::write(dir.join("host.toml"), "profiles = [\"desktop\"]\n").unwrap();
+        let cat = Catalog::load(dir.join("catalog.toml")).unwrap();
+        let host = HostCfg::load(dir.join("host.toml")).unwrap();
+        let (nix, n) = apps_module(&cat, &host, false);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(n, 1);
+        assert!(
+            nix.contains("imports = [ inputs.dms.nixosModules.dank-material-shell ];"),
+            "{nix}"
+        );
+        assert!(
+            nix.contains("programs.dank-material-shell.enable = true;"),
+            "{nix}"
+        );
+        assert!(
+            nix.contains("programs.dank-material-shell.systemd.target = \"niri.service\";"),
+            "{nix}"
+        );
+        assert!(
+            nix.contains("programs.dank-material-shell.plugins = { a = true; };"),
+            "{nix}"
+        );
+    }
 }

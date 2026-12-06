@@ -110,6 +110,18 @@ pub enum Cmd {
     /// Details about one app
     Info { app: String },
 
+    /// Options of a NixOS-option app (a module, programs.*, services.*): list them, show one,
+    /// or set one. The option is relative to the app (`systemd.enable`) or a full path.
+    /// Values are TOML: true, 3, "text", ["a", "b"] (anything else is taken as text)
+    Set {
+        app: String,
+        option: Option<String>,
+        value: Option<String>,
+        /// Stop setting it (back to the default)
+        #[arg(long, conflicts_with = "value")]
+        unset: bool,
+    },
+
     /// Where the disk space goes: disks, the biggest folders, and what the Nix store holds
     #[command(visible_alias = "du")]
     Disk {
@@ -323,6 +335,10 @@ pub enum FlakeCmd {
         /// Package(s) of the flake to add, instead of being asked (repeatable)
         #[arg(long = "package", value_name = "ATTR")]
         packages: Vec<String>,
+        /// Add one of its NixOS modules (nixosModules.<NAME>) instead of a package: imported,
+        /// its `enable` option turned on, other options set with `mx set`
+        #[arg(long, value_name = "NAME", num_args = 0..=1, default_missing_value = "")]
+        module: Option<String>,
         /// Answer yes to its questions (use nixpkgs / the AppImage release when there's no flake)
         #[arg(short, long)]
         yes: bool,

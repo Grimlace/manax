@@ -12,6 +12,12 @@ let
   optionDefs = concatMap (n: map (o: setAttrByPath (splitString "." o) true) ((r.spec n).enable or [ ]))
     (filter (sourceIs "nixos") r.systemApps);
 
+  # source = "nixos": its module (from a flake input) and [apps.<name>.settings]
+  nixosApps = filter (sourceIs "nixos") r.systemApps;
+  moduleImports = map r.moduleOf (filter (n: (r.spec n) ? module) nixosApps);
+  settingDefs = concatMap (n: lib.mapAttrsToList (o: v: setAttrByPath (splitString "." o) v) ((r.spec n).settings or { }))
+    nixosApps;
+
   flatpaks = map (n: let s = r.spec n; in { appId = s.id; origin = s.origin or "flathub"; })
     (filter (sourceIs "flatpak") r.systemApps);
 
@@ -19,6 +25,9 @@ let
 
   manaxBin = pkgs.callPackage (src + "/nix/package.nix") { };
 in {
+  # Only the TOML files decide this list (never `config`), so importing is safe.
+  imports = moduleImports;
+
   config = lib.mkMerge ([
     {
       environment.systemPackages = packages ++ [ manaxBin ];
@@ -59,5 +68,5 @@ in {
       # whole switch when flathub is unreachable. Nothing to install -> don't run it.
       systemd.services.flatpak-managed-install.enable = lib.mkForce false;
     })
-  ] ++ optionDefs);
+  ] ++ optionDefs ++ settingDefs);
 }

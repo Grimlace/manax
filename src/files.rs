@@ -147,6 +147,8 @@ const CATALOG_TEMPLATE: &str = "\
 #   source = \"appimage\"  url = \"...\"  hash = \"sha256-...\"  version = \"1.0\"
 #                        repo = \"owner/repo\"  asset = \"App-*-x86_64.AppImage\"  (mx update follows releases)
 #   source = \"nixos\"     enable = [\"programs.steam.enable\"]  match = [\"steam\"]
+#                        input = \"dms\"  module = \"default\"  (imports inputs.dms.nixosModules.default)
+#                        [apps.<name>.settings] \"programs.foo.bar\" = true  (any option, any value)
 #   source = \"custom\"    builds packages/custom/<name>.nix
 ";
 
@@ -166,6 +168,10 @@ pub struct Spec {
     /// appimage: release file name, `*` for the version
     pub asset: Option<String>,
     pub enable: Vec<String>,
+    /// nixos: a module to import, from the flake input `input` (its nixosModules.<module>)
+    pub module: Option<String>,
+    /// nixos: option path -> value, set while the app is installed
+    pub settings: Vec<(String, toml_edit::Value)>,
     pub matches: Vec<String>,
     /// install system-wide instead of in the app profile
     pub system: bool,
@@ -198,7 +204,17 @@ impl Spec {
                 Some(r) => format!("github:{r} · {}", self.asset.as_deref().unwrap_or("")),
                 None => self.url.clone().unwrap_or_default(),
             },
-            "nixos" => self.enable.join(", "),
+            "nixos" => match &self.module {
+                Some(m) => {
+                    let from = format!("{}#nixosModules.{m}", self.input.as_deref().unwrap_or(app));
+                    if self.enable.is_empty() {
+                        from
+                    } else {
+                        format!("{from} · {}", self.enable.join(", "))
+                    }
+                }
+                None => self.enable.join(", "),
+            },
             "custom" => format!("packages/custom/{app}.nix"),
             _ => String::new(),
         }
@@ -211,6 +227,7 @@ impl Spec {
             ("attr", &self.attr),
             ("input", &self.input),
             ("package", &self.package),
+            ("module", &self.module),
             ("id", &self.id),
             ("url", &self.url),
             ("hash", &self.hash),
@@ -229,6 +246,13 @@ impl Spec {
             if !list.is_empty() {
                 t.insert(k, value(list.iter().map(String::as_str).collect::<Array>()));
             }
+        }
+        if !self.settings.is_empty() {
+            let mut st = Table::new();
+            for (k, v) in &self.settings {
+                st.insert(k, Item::Value(v.clone()));
+            }
+            t.insert("settings", Item::Table(st));
         }
         t
     }
@@ -333,6 +357,16 @@ impl Catalog {
             repo: s("repo"),
             asset: s("asset"),
             enable: str_array(t.get("enable")),
+            module: s("module"),
+            settings: t
+                .get("settings")
+                .and_then(|v| v.as_table_like())
+                .map(|st| {
+                    st.iter()
+                        .filter_map(|(k, v)| Some((k.to_string(), v.as_value()?.clone())))
+                        .collect()
+                })
+                .unwrap_or_default(),
             matches: str_array(t.get("match")),
             system: t.get("system").and_then(|v| v.as_bool()).unwrap_or(false),
         }
@@ -511,5 +545,29 @@ impl HostCfg {
     pub fn forget(&mut self, app: &str) {
         self.remove("extra", app);
         self.remove("removed", app);
+    }
+}
+
+impl Spec {
+    /// The flake input this app needs, if any: a flake package, or a NixOS module.
+    pub fn flake_input(&self, app: &str) -> Option<String> {
+        let uses = self.source == "flake" || (self.source == "nixos" && self.module.is_some());
+        uses.then(|| self.input.clone().unwrap_or_else(|| app.to_string()))
+    }
+
+    /// Where settings without a full path go: `programs.foo.` for `programs.foo.enable`.
+    pub fn namespace(&self) -> Option<String> {
+        self.enable
+            .first()
+            .and_then(|e| e.strip_suffix(".enable"))
+            .map(|ns| format!("{ns}."))
+    }
+
+    pub fn set_setting(&mut self, option: &str, v: Option<toml_edit::Value>) {
+        self.settings.retain(|(k, _)| k != option);
+        if let Some(v) = v {
+            self.settings.push((option.to_string(), v));
+            self.settings.sort_by(|a, b| a.0.cmp(&b.0));
+        }
     }
 }

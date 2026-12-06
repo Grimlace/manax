@@ -42,8 +42,15 @@ let
   spec = n: { source = "nixpkgs"; system = false; } // (specs.${n} or { });
 
   isSystem = n: let s = spec n; in s.system || elem s.source [ "nixos" "flatpak" ];
+
+  # source = "nixos" with `module`: a NixOS module from a flake input (input.nixosModules.<module>)
+  moduleOf = n:
+    let s = spec n; input = inputs.${s.input or n}
+          or (throw "manax: flake input '${s.input or n}' is missing from flake.nix (app '${n}')");
+    in input.nixosModules.${s.module}
+      or (throw "manax: '${s.input or n}' has no nixosModules.${s.module} (app '${n}')");
 in rec {
-  inherit installed spec profileOf;
+  inherit installed spec profileOf moduleOf;
 
   systemApps = filter isSystem installed;
   userApps = filter (n: !(isSystem n)) installed;

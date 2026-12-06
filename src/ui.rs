@@ -95,7 +95,7 @@ impl Status {
     }
 }
 
-fn width() -> usize {
+pub(crate) fn width() -> usize {
     terminal_size::terminal_size()
         .map(|(w, _)| w.0 as usize)
         .unwrap_or(100)

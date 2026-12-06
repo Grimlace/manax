@@ -31,6 +31,9 @@ Commands:
   disable      Turn profiles off: uninstalls their apps
   profile      Create or delete profiles
   info         Details about one app
+  set          Options of a NixOS-option app (a module, programs.*, services.*): list them, show
+               one, or set one. The option is relative to the app (`systemd.enable`) or a full path.
+               Values are TOML: true, 3, "text", ["a", "b"] (anything else is taken as text)
   disk         Where the disk space goes: disks, the biggest folders, and what the Nix store holds
                [alias: du]
   clean        Free disk space: old generations (keeping the newest), old profiles, Nix garbage.
@@ -319,6 +322,10 @@ Options:
 
       --package <ATTR>
           Package(s) of the flake to add, instead of being asked (repeatable)
+
+      --module [<NAME>]
+          Add one of its NixOS modules (nixosModules.<NAME>) instead of a package: imported, its
+          `enable` option turned on, other options set with `mx set`
 
   -y, --yes
           Answer yes to its questions (use nixpkgs / the AppImage release when there's no flake)
@@ -877,6 +884,46 @@ Options:
           nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/manax/config.toml]
           
           [env: MANAX_REPO=]
+
+      --host <NAME>
+          Host in hosts/<name> [default: this machine's hostname]
+          
+          [env: MANAX_HOST=]
+
+  -n, --no-apply
+          Only edit the config; apply later with `mx rebuild`
+
+  -h, --help
+          Print help
+```
+
+## `mx set`
+
+```
+Options of a NixOS-option app (a module, programs.*, services.*): list them, show one, or set one.
+The option is relative to the app (`systemd.enable`) or a full path. Values are TOML: true, 3,
+"text", ["a", "b"] (anything else is taken as text)
+
+Usage: mx set [OPTIONS] <APP> [OPTION] [VALUE]
+
+Arguments:
+  <APP>
+          
+
+  [OPTION]
+          
+
+  [VALUE]
+          
+
+Options:
+      --repo <DIR>
+          nixos-config repo [default: ~/nixos-config, or `repo` in ~/.config/manax/config.toml]
+          
+          [env: MANAX_REPO=]
+
+      --unset
+          Stop setting it (back to the default)
 
       --host <NAME>
           Host in hosts/<name> [default: this machine's hostname]

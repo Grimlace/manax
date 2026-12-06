@@ -64,7 +64,7 @@ fn github_parts(r: &str) -> Option<(String, String)> {
     Some((p.next()?.to_string(), p.next()?.to_string()))
 }
 
-fn repo_name(r: &str) -> String {
+pub(crate) fn repo_name(r: &str) -> String {
     let tail = r.rsplit([':', '/']).find(|s| !s.is_empty()).unwrap_or(r);
     let tail = tail
         .split('?')
@@ -79,7 +79,10 @@ fn repo_name(r: &str) -> String {
 
 /// The packages a flake has for this machine. Err(None-ish) when there's no flake.nix.
 enum Probe {
-    Flake(Vec<Pkg>),
+    Flake {
+        pkgs: Vec<Pkg>,
+        modules: Vec<String>,
+    },
     NoFlake,
 }
 
@@ -130,7 +133,12 @@ fn probe(r: &str) -> Result<Probe> {
         }
     }
     pkgs.sort_by_key(|p| (p.attr != "default", p.name.clone()));
-    Ok(Probe::Flake(pkgs))
+    let mut modules: Vec<String> = v["nixosModules"]
+        .as_object()
+        .map(|o| o.keys().cloned().collect())
+        .unwrap_or_default();
+    modules.sort_by_key(|m| (m != "default", m.clone()));
+    Ok(Probe::Flake { pkgs, modules })
 }
 
 pub fn follows_nixpkgs(r: &str) -> bool {
@@ -151,8 +159,20 @@ pub fn show(thing: &str) -> Result<()> {
         Probe::NoFlake => {
             println!(" {r} has no flake.nix; `mx flake add {thing}` looks for other ways in")
         }
-        Probe::Flake(pkgs) if pkgs.is_empty() => println!(" {r} has no packages for {}", system()),
-        Probe::Flake(pkgs) => {
+        Probe::Flake { pkgs, modules } if pkgs.is_empty() && modules.is_empty() => {
+            println!(" {r} has no packages for {} and no NixOS modules", system())
+        }
+        Probe::Flake { pkgs, modules } => {
+            if !modules.is_empty() {
+                println!(
+                    " NixOS modules: {}  {}",
+                    bold(&modules.join(", ")),
+                    dim(&format!("(mx flake add {thing} --module)"))
+                );
+            }
+            if pkgs.is_empty() {
+                return Ok(());
+            }
             let mut t = ui::new_table(&["app", "package", "about"]);
             for p in &pkgs {
                 t.add_row(vec![
@@ -210,6 +230,7 @@ pub fn add(
     profile: Option<String>,
     name: Option<String>,
     packages: &[String],
+    module: Option<String>,
     yes: bool,
 ) -> Result<()> {
     // a path as given, or relative to nixos-config (packages/custom/x.nix)
@@ -223,7 +244,45 @@ pub fn add(
     let r = normalize(thing);
     step(&format!("reading {r}"));
     match probe(&r)? {
-        Probe::Flake(pkgs) => {
+        Probe::Flake { pkgs, modules } => {
+            // a NixOS module instead of packages: asked for, the only thing it has, or chosen
+            let as_module = module.is_some()
+                || (pkgs.is_empty() && !modules.is_empty())
+                || (!modules.is_empty()
+                    && packages.is_empty()
+                    && !yes
+                    && ui::interactive()
+                    && ui::pick(
+                        &format!(
+                            "{r} has packages and NixOS modules ({}); add which?",
+                            modules.join(", ")
+                        ),
+                        &["what"],
+                        &[
+                            vec!["a package (an app)".to_string()],
+                            vec!["a NixOS module (programs.* / services.* options)".to_string()],
+                        ],
+                        false,
+                    )?[0]
+                        == 1);
+            if as_module {
+                return crate::nixmod::add(
+                    ctx,
+                    &r,
+                    &modules,
+                    module.as_deref(),
+                    name,
+                    profile,
+                    follows_nixpkgs(&r),
+                    yes,
+                );
+            }
+            if !modules.is_empty() {
+                note(&format!(
+                    "it also has NixOS modules ({}): mx flake add {thing} --module",
+                    modules.join(", ")
+                ));
+            }
             let pkgs = pick_packages(&r, pkgs, packages)?;
             let input = name.clone().unwrap_or_else(|| {
                 if pkgs.len() == 1 {
@@ -423,7 +482,7 @@ fn add_local(
             );
         }
         let r = format!("path:{}", path.display());
-        let Probe::Flake(pkgs) = probe(&r)? else {
+        let Probe::Flake { pkgs, .. } = probe(&r)? else {
             bail!("{} has no flake.nix", path.display())
         };
         let pkgs = pick_packages(&r, pkgs, packages)?;
@@ -550,10 +609,7 @@ pub fn ls(ctx: &Ctx) -> Result<()> {
         let apps: Vec<String> = cat
             .all_apps()
             .into_iter()
-            .filter(|a| {
-                let s = cat.spec(a);
-                s.source == "flake" && s.input.as_deref().unwrap_or(a) == input
-            })
+            .filter(|a| cat.spec(a).flake_input(a).as_deref() == Some(input))
             .collect();
         t.add_row(vec![
             Cell::new(input).add_attribute(Attribute::Bold),

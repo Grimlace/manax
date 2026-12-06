@@ -35,7 +35,7 @@ without a profile also keeps an entry here, which is what keeps it in the catalo
 | `source` | all | `nixpkgs` (default), `flake`, `custom`, `appimage`, `flatpak`, `nixos` |
 | `system` | all package sources | `true`: install system-wide instead of in the app profile |
 | `attr` | nixpkgs | attribute path, e.g. `"wineWow64Packages.staging"` |
-| `input` | flake | flake input name [default: the app name] |
+| `input` | flake, nixos | flake input name [default: the app name] |
 | `package` | flake | `packages.<system>.<package>` [default: `"default"`] |
 | `url` | appimage | download URL |
 | `hash` | appimage | SRI hash of the file (`sha256-...`) |
@@ -45,6 +45,8 @@ without a profile also keeps an entry here, which is what keeps it in the catalo
 | `id` | flatpak | app id, e.g. `"org.vinegarhq.Sober"` |
 | `origin` | flatpak | remote [default: `"flathub"`] |
 | `enable` | nixos | NixOS options set to `true`, e.g. `["programs.steam.enable"]` |
+| `module` | nixos | a module to import: `<input>.nixosModules.<module>` (`input` defaults to the app name) |
+| `settings` | nixos | a table of option path → value, e.g. `"programs.foo.bar" = true` (`mx set`) |
 | `match` | nixos (any) | names that `mx list` recognizes the app by |
 
 `source = "custom"` builds `packages/custom/<app>.nix` (see
