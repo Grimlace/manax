@@ -157,7 +157,7 @@ struct Sim<'a> {
 }
 
 impl Sim<'_> {
-    fn live_without(&self, gone: &[&str]) -> u64 {
+    fn live_set(&self, gone: &[&str]) -> Vec<u32> {
         let keep: Vec<u32> = self
             .roots
             .iter()
@@ -165,8 +165,14 @@ impl Sim<'_> {
             .map(|(_, t)| *t)
             .collect();
         let mut seen = vec![false; self.st.len()];
-        let live = self.st.reach(&keep, &|_| false, &mut seen);
-        self.st.sum(&live)
+        self.st.reach(&keep, &|_| false, &mut seen)
+    }
+    fn live_without(&self, gone: &[&str]) -> u64 {
+        self.st.sum(&self.live_set(gone))
+    }
+    /// How many store paths garbage collection deletes once `gone` is gone.
+    fn dead_count(&self, gone: &[&str]) -> usize {
+        self.st.len().saturating_sub(self.live_set(gone).len())
     }
     fn frees(&self, gone: &[&str]) -> u64 {
         self.live_now.saturating_sub(self.live_without(gone))
@@ -452,9 +458,14 @@ pub fn run_clean(o: Opts) -> Result<()> {
         )?
     };
 
+    let gone: Vec<&str> = chosen
+        .iter()
+        .flat_map(|&i| items[i].links.iter().map(String::as_str))
+        .collect();
+    let expect = sim.dead_count(&gone);
     let before = free_space();
     let mut system_changed = false;
-    for i in chosen {
+    for i in chosen.iter().copied() {
         match &items[i].action {
             Action::Generations {
                 profile,
@@ -512,6 +523,10 @@ pub fn run_clean(o: Opts) -> Result<()> {
         Command::new("nix-store").arg("--gc"),
         crate::progress::Watch {
             summary: Some(deleted_so_far),
+            progress: (expect > 0).then(|| {
+                Box::new(move |log: &[String]| Some((deleted(log) as f64 / expect as f64).min(1.0)))
+                    as crate::progress::Gauged
+            }),
             ..Default::default()
         },
     )?;
@@ -546,13 +561,19 @@ fn free_space() -> Option<u64> {
     out.lines().nth(1)?.trim().parse().ok()
 }
 
-/// Header for the garbage collection box: "✗ 1204 paths deleted".
+/// The garbage collection row: "1204 paths deleted".
+fn deleted(log: &[String]) -> usize {
+    log.iter()
+        .filter(|l| l.starts_with("deleting '/nix/store/"))
+        .count()
+}
+
 fn deleted_so_far(log: &[String]) -> String {
-    let n = log.iter().filter(|l| l.starts_with("deleting '")).count();
+    let n = deleted(log);
     if n == 0 {
         "finding what's unused".into()
     } else {
-        format!("✗ {n} paths deleted")
+        format!("{n} paths deleted")
     }
 }
 

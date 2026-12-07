@@ -361,49 +361,8 @@ impl State {
         Some((f.min(0.99), true))
     }
 
-    /// One build: name, bar (or a sliding block while nothing tells how far it is),
-    /// percent, phase, time; then its last log line.
-    fn build_lines(
-        &self,
-        a: &Activity,
-        name_w: usize,
-        bar_w: usize,
-        with_log: bool,
-    ) -> Vec<String> {
-        let name = cut(&a.name, name_w);
-        let pad = " ".repeat(name_w.saturating_sub(width(&name)));
-        let took = self.now().duration_since(a.start);
-        let (bar, pct) = match self.build_frac(a) {
-            Some((f, est)) => (
-                crate::disk::bar(f, bar_w, green),
-                format!(
-                    "{:>5}",
-                    format!("{}{:.0}%", if est { "~" } else { "" }, f * 100.0)
-                ),
-            ),
-            None => {
-                // a 3-cell block bouncing back and forth
-                let span = bar_w.saturating_sub(3).max(1);
-                let step = (took.as_millis() / 150) as usize % (span * 2);
-                let at = if step < span { step } else { span * 2 - step };
-                let cells: String = (0..bar_w)
-                    .map(|i| if i >= at && i < at + 3 { '█' } else { '·' })
-                    .collect();
-                (dim(&cells), "     ".into())
-            }
-        };
-        let phase = a.phase.as_deref().map(phase_name).unwrap_or("");
-        let mut out = vec![format!(
-            "⚙ {name}{pad}  {bar} {pct}  {}",
-            dim(format!("{phase} {}", clock(took.as_secs())).trim())
-        )];
-        if with_log && let Some(l) = &a.last {
-            out.push(dim(&format!("  └ {l}")));
-        }
-        out
-    }
-
-    fn lines(&mut self, now: Instant, elapsed: Duration, bar_w: usize) -> Vec<String> {
+    /// The box's rows: totals (downloads, builds), then what's running, then what's done.
+    fn rows(&mut self, now: Instant, elapsed: Duration) -> Vec<Row> {
         // CopyPaths / Builds report [done, expected] as counts; each download reports
         // its bytes, and Realise says how many bytes all downloads add up to.
         let paths = self.sum(COPY_PATHS);
@@ -412,102 +371,137 @@ impl State {
         let want = self.expected(FILE_TRANSFER);
         self.rate.push(now, got);
         let bps = self.rate.per_sec();
+        let max = item_lines();
 
         let mut head = vec![];
         if paths.1 > 0 || got > 0 {
-            let mut s = String::from("⇣ ");
-            if paths.1 > 0 {
-                s.push_str(&format!("{}/{} paths · ", paths.0, paths.1));
-            }
-            s.push_str(&human_size(got));
+            let mut info = human_size(got);
             if want > got {
-                s.push_str(&format!(" of {}", human_size(want)));
+                info.push_str(&format!(" / {}", human_size(want)));
             }
             if let Some(b) = bps.filter(|b| *b > 1.0) {
-                s.push_str(&format!(" · {}", green(&speed(b))));
+                info.push_str(&format!(" · {}", speed(b)));
                 if want > got {
-                    s.push_str(&dim(&format!(
+                    info.push_str(&format!(
                         " · ~{} left",
                         clock(((want - got) as f64 / b) as u64)
-                    )));
+                    ));
                 }
             }
-            head.push(s);
+            head.push(Row {
+                icon: "⇣".into(),
+                name: if paths.1 > 0 {
+                    format!("downloads {}/{}", paths.0, paths.1)
+                } else {
+                    "downloads".into()
+                },
+                gauge: if want > 0 {
+                    Gauge::Part((got as f64 / want as f64).min(1.0))
+                } else if paths.1 > 0 {
+                    Gauge::Part(paths.0 as f64 / paths.1 as f64)
+                } else if self.active.values().any(|a| a.kind == FILE_TRANSFER) {
+                    Gauge::Busy(elapsed)
+                } else {
+                    Gauge::Done
+                },
+                info,
+                ..Row::default()
+            });
         }
         if builds.1 > 0 {
             // finished builds plus how far the running ones are
-            let running: f64 = self
+            let running: Vec<(f64, bool)> = self
                 .active
                 .values()
                 .filter(|a| a.kind == BUILD)
-                .filter_map(|a| self.build_frac(a).map(|f| f.0))
-                .sum();
-            let f = ((builds.0 as f64 + running) / builds.1 as f64).min(1.0);
-            head.push(format!(
-                "⚙ {}/{} built {}",
-                builds.0,
-                builds.1,
-                crate::disk::bar(f, bar_w, green)
-            ));
+                .filter_map(|a| self.build_frac(a))
+                .collect();
+            let f = ((builds.0 as f64 + running.iter().map(|r| r.0).sum::<f64>())
+                / builds.1 as f64)
+                .min(1.0);
+            head.push(Row {
+                icon: "⚙".into(),
+                name: format!("builds {}/{}", builds.0, builds.1),
+                gauge: if running.iter().any(|r| r.1) {
+                    Gauge::Guess(f)
+                } else {
+                    Gauge::Part(f)
+                },
+                ..Row::default()
+            });
         }
         if head.is_empty() {
-            head.push(
-                if self
-                    .active
-                    .values()
-                    .any(|a| matches!(a.kind, BUILD | SUBSTITUTE | COPY_PATH | FILE_TRANSFER))
-                {
-                    "working".into()
-                } else {
-                    "evaluating".into()
-                },
-            );
+            let busy = self
+                .active
+                .values()
+                .any(|a| matches!(a.kind, BUILD | SUBSTITUTE | COPY_PATH | FILE_TRANSFER));
+            head.push(Row {
+                icon: "…".into(),
+                name: if busy { "working" } else { "evaluating" }.into(),
+                gauge: Gauge::Busy(elapsed),
+                ..Row::default()
+            });
         }
-        let mut out = vec![format!(
-            "{}  {}",
-            head.join("   "),
-            dim(&clock(elapsed.as_secs()))
-        )];
 
-        // one line per download (with its bar) and per build
-        // (left to download, name, what to show after it)
-        let mut downloads: Vec<(u64, String, String)> = vec![];
+        // builds (with their last log line while there's room)
+        let builds_now: Vec<&Activity> = self.active.values().filter(|a| a.kind == BUILD).collect();
+        let with_log = builds_now.len() * 2 <= max.saturating_sub(1).max(2);
+        let mut items: Vec<Row> = builds_now
+            .iter()
+            .map(|a| {
+                let took = self.now().duration_since(a.start);
+                let phase = a.phase.as_deref().map(phase_name).unwrap_or("");
+                Row {
+                    icon: "⚙".into(),
+                    name: a.name.clone(),
+                    gauge: match self.build_frac(a) {
+                        Some((f, false)) => Gauge::Part(f),
+                        Some((f, true)) => Gauge::Guess(f),
+                        None => Gauge::Busy(took),
+                    },
+                    info: format!("{phase} {}", clock(took.as_secs()))
+                        .trim()
+                        .to_string(),
+                    sub: if with_log {
+                        a.last.clone().into_iter().collect()
+                    } else {
+                        vec![]
+                    },
+                    ..Row::default()
+                }
+            })
+            .collect();
+
+        // downloads, biggest remaining first
+        let mut downloads: Vec<(u64, Row)> = vec![];
         for (id, a) in &self.active {
             if a.kind != FILE_TRANSFER {
                 continue;
             }
-            let name = self.owner_name(a.parent).unwrap_or_else(|| a.name.clone());
             let (done, total) = self.progress.get(id).copied().unwrap_or((0, 0));
-            let rest = if total > 0 {
-                format!(
-                    "{} {}",
-                    crate::disk::bar(done as f64 / total as f64, bar_w, green),
-                    dim(&format!("{} / {}", human_size(done), human_size(total)))
-                )
-            } else {
-                dim(&human_size(done))
-            };
-            downloads.push((total.saturating_sub(done), name, rest));
+            downloads.push((
+                total.saturating_sub(done),
+                Row {
+                    icon: "⇣".into(),
+                    name: self.owner_name(a.parent).unwrap_or_else(|| a.name.clone()),
+                    gauge: if total > 0 {
+                        Gauge::Part(done as f64 / total as f64)
+                    } else {
+                        Gauge::Busy(self.now().duration_since(a.start))
+                    },
+                    info: if total > 0 {
+                        format!("{} / {}", human_size(done), human_size(total))
+                    } else {
+                        human_size(done)
+                    },
+                    ..Row::default()
+                },
+            ));
         }
-        // biggest remaining downloads first, bars lined up
         downloads.sort_by_key(|d| std::cmp::Reverse(d.0));
-        let name_w = downloads
-            .iter()
-            .map(|d| d.1.chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(28);
-        let mut lines: Vec<String> = downloads
-            .iter()
-            .map(|(_, name, rest)| {
-                let name = cut(name, name_w);
-                format!(
-                    "⇣ {name}{}  {rest}",
-                    " ".repeat(name_w.saturating_sub(width(&name)))
-                )
-            })
-            .collect();
-        // substitutions with a download in them are shown above
+        items.extend(downloads.into_iter().map(|d| d.1));
+
+        // substitutions with a download in them are shown above; the others unpack
         let mut downloading = std::collections::HashSet::new();
         for (id, a) in &self.seen {
             if a.0 == FILE_TRANSFER && self.active.contains_key(id) {
@@ -521,46 +515,153 @@ impl State {
                 }
             }
         }
-        // builds first (with their last log line while there's room), then the rest
-        let builds_now: Vec<&Activity> = self.active.values().filter(|a| a.kind == BUILD).collect();
-        let max = item_lines();
-        let with_log = builds_now.len() * 2 <= max.saturating_sub(lines.len()).max(2);
-        let build_w = builds_now
-            .iter()
-            .map(|a| a.name.chars().count())
-            .max()
-            .unwrap_or(0)
-            .min(28);
-        let mut items: Vec<String> = builds_now
-            .iter()
-            .flat_map(|a| self.build_lines(a, build_w, bar_w, with_log))
-            .collect();
-        items.append(&mut lines);
         for (id, a) in &self.active {
-            // downloaded, now unpacking into the store (or waiting for a slot)
             if a.kind == SUBSTITUTE && !downloading.contains(id) {
-                items.push(dim(&format!("⇣ {}  unpacking", a.name)))
+                items.push(Row {
+                    icon: "⇣".into(),
+                    name: a.name.clone(),
+                    gauge: Gauge::Busy(self.now().duration_since(a.start)),
+                    info: "unpacking".into(),
+                    faded: true,
+                    ..Row::default()
+                });
             }
         }
-        let more = items.len().saturating_sub(max);
-        items.truncate(max);
-        if more > 0
-            && let Some(last) = items.last_mut()
-        {
-            last.push_str(&dim(&format!("  +{more} more")));
-        }
+        fit(&mut items, max);
+
         // what's done, newest first, in the room that's left
-        let room = max.saturating_sub(items.len());
+        let room = max.saturating_sub(lines_of(&items));
         for (name, took) in self.finished.iter().rev().take(room) {
-            items.push(format!(
-                "{} {}",
-                green("✓"),
-                dim(&format!("{name}  {}", clock(took.as_secs())))
-            ));
+            items.push(Row {
+                icon: green("✓"),
+                name: name.clone(),
+                gauge: Gauge::Done,
+                info: clock(took.as_secs()),
+                faded: true,
+                ..Row::default()
+            });
         }
-        out.extend(items);
-        out
+        head.extend(items);
+        head
     }
+}
+
+// ---------- rows ----------
+
+/// How far along one row is.
+#[derive(Default)]
+pub(crate) enum Gauge {
+    /// a known fraction
+    Part(f64),
+    /// an estimate (shown with ~)
+    Guess(f64),
+    /// running, no idea how far: a block slides along the bar
+    Busy(Duration),
+    /// finished: a full, faded bar
+    Done,
+    #[default]
+    Blank,
+}
+
+/// One line of a box. All rows of a box share the name and bar columns, so the bars
+/// start in the same place and line up.
+#[derive(Default)]
+pub(crate) struct Row {
+    pub icon: String,
+    pub name: String,
+    pub gauge: Gauge,
+    pub info: String,
+    /// lines under it (its latest log line)
+    pub sub: Vec<String>,
+    /// finished or waiting: drawn dim
+    pub faded: bool,
+}
+
+fn lines_of(rows: &[Row]) -> usize {
+    rows.iter().map(|r| 1 + r.sub.len()).sum()
+}
+
+/// Keep at most `max` lines: drop log lines first, then rows ("+N more").
+fn fit(rows: &mut Vec<Row>, max: usize) {
+    while lines_of(rows) > max {
+        match rows.iter_mut().rev().find(|r| !r.sub.is_empty()) {
+            Some(r) => {
+                r.sub.pop();
+            }
+            None => break,
+        }
+    }
+    if rows.len() > max {
+        let more = rows.len() - max;
+        rows.truncate(max);
+        if let Some(last) = rows.last_mut() {
+            last.info.push_str(&format!("  +{more} more"));
+        }
+    }
+}
+
+fn bar_width() -> usize {
+    (inner_width() / 5).clamp(8, 16)
+}
+
+/// The bar and percent columns of a row.
+fn gauge(g: &Gauge, bar_w: usize) -> (String, String) {
+    match g {
+        Gauge::Part(f) => (
+            crate::disk::bar(*f, bar_w, green),
+            format!("{:.0}%", f.clamp(0.0, 1.0) * 100.0),
+        ),
+        Gauge::Guess(f) => (
+            crate::disk::bar(*f, bar_w, green),
+            format!("~{:.0}%", f.clamp(0.0, 1.0) * 100.0),
+        ),
+        Gauge::Busy(t) => {
+            // a 3-cell block bouncing back and forth
+            let span = bar_w.saturating_sub(3).max(1);
+            let step = (t.as_millis() / 150) as usize % (span * 2);
+            let at = if step < span { step } else { span * 2 - step };
+            let cells: String = (0..bar_w)
+                .map(|i| if i >= at && i < at + 3 { '█' } else { '·' })
+                .collect();
+            (green(&cells), String::new())
+        }
+        Gauge::Done => (crate::disk::bar(1.0, bar_w, dim), String::new()),
+        Gauge::Blank => (" ".repeat(bar_w), String::new()),
+    }
+}
+
+/// Rows as lines: `icon name······  bar······ pct  info`, the bar column shared by all.
+fn render(rows: &[Row]) -> Vec<String> {
+    let bar_w = bar_width();
+    // the name column: as wide as the widest name, leaving room for bar and details
+    let room = inner_width().saturating_sub(bar_w + 2 + 2 + 5 + 2 + 12);
+    let name_w = rows
+        .iter()
+        .map(|r| width(&r.name))
+        .max()
+        .unwrap_or(0)
+        .min(room.clamp(10, 34));
+    let mut out = vec![];
+    for r in rows {
+        let name = cut(&r.name, name_w);
+        let pad = " ".repeat(name_w.saturating_sub(width(&name)));
+        let (bar, pct) = gauge(&r.gauge, bar_w);
+        let name = if r.faded { dim(&name) } else { name };
+        let icon = if r.icon.is_empty() {
+            " ".to_string()
+        } else {
+            r.icon.clone()
+        };
+        out.push(format!(
+            "{icon} {name}{pad}  {bar} {pct:>5}  {}",
+            dim(&r.info)
+        ));
+        for (i, s) in r.sub.iter().enumerate() {
+            let branch = if i + 1 == r.sub.len() { "└" } else { "│" };
+            out.push(dim(&format!("  {branch} {s}")));
+        }
+    }
+    out
 }
 
 /// "/nix/store/<hash>-heroic-2.15.2.drv" -> "heroic-2.15.2"
@@ -638,6 +739,11 @@ fn inner_width() -> usize {
         .unwrap_or(80)
         .saturating_sub(4)
         .clamp(30, 96)
+}
+
+/// "updating apps · 1:02"
+fn timed(title: &str, t: Duration) -> String {
+    format!("{title} · {}", clock(t.as_secs()))
 }
 
 fn draw(title: &str, lines: &[String], drawn: usize) -> usize {
@@ -718,7 +824,6 @@ pub fn nix_build(title: &str, cmd: &mut Command) -> Result<String> {
     };
     let mut drawn = 0;
     let mut last = Instant::now() - Duration::from_secs(1);
-    let bar_w = (inner_width() / 5).clamp(8, 16);
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(line) => st.feed(&line),
@@ -729,8 +834,8 @@ pub fn nix_build(title: &str, cmd: &mut Command) -> Result<String> {
         if start.elapsed() >= Duration::from_millis(300)
             && last.elapsed() >= Duration::from_millis(100)
         {
-            let lines = st.lines(Instant::now(), start.elapsed(), bar_w);
-            drawn = draw(title, &lines, drawn);
+            let lines = render(&st.rows(Instant::now(), start.elapsed()));
+            drawn = draw(&timed(title, start.elapsed()), &lines, drawn);
             last = Instant::now();
         }
     }
@@ -758,16 +863,35 @@ pub fn nix_build(title: &str, cmd: &mut Command) -> Result<String> {
 
 // ---------- other commands ----------
 
+/// How far along a command is, worked out from its output so far.
+pub type Gauged = Box<dyn Fn(&[String]) -> Option<f64>>;
+
 /// Options for `command_box`.
 #[derive(Default)]
 pub struct Watch {
     /// show network download speed (the step downloads, but doesn't say how much)
     pub net: bool,
-    /// a header from all output so far, e.g. "deleted 1204 paths"
+    /// the row's name from all output so far, e.g. "1204 paths deleted"
     pub summary: Option<fn(&[String]) -> String>,
+    /// a real bar instead of a sliding block, e.g. paths deleted / paths to delete
+    pub progress: Option<Gauged>,
 }
 
-/// Run any command with a box showing its last lines (stdout and stderr). Returns all
+/// "⇣ 12 MB · 2.1 MB/s"
+fn net_info(rate: &mut Rate, from: Option<u64>, now: Option<u64>) -> String {
+    let (Some(a), Some(b)) = (from, now) else {
+        return String::new();
+    };
+    rate.push(Instant::now(), b);
+    let mut s = format!("⇣ {}", human_size(b.saturating_sub(a)));
+    if let Some(bps) = rate.per_sec() {
+        s.push_str(&format!(" · {}", speed(bps)));
+    }
+    s
+}
+
+/// Run any command with a box: a row with its progress (a bar when `watch.progress`
+/// can tell, else a sliding block) and its latest output lines under it. Returns all
 /// of its output. On failure the box goes away and the output is printed.
 pub fn command_box(title: &str, cmd: &mut Command, watch: Watch) -> Result<String> {
     if !std::io::stderr().is_terminal() {
@@ -827,31 +951,34 @@ pub fn command_box(title: &str, cmd: &mut Command, watch: Watch) -> Result<Strin
         {
             continue;
         }
-        let mut head = watch.summary.map(|f| f(&log)).unwrap_or_default();
-        if watch.net
-            && let (Some(a), Some(b)) = (net0, net_received(None))
-        {
-            rate.push(Instant::now(), b);
-            if !head.is_empty() {
-                head.push_str("   ");
-            }
-            head.push_str(&format!("⇣ {}", human_size(b.saturating_sub(a))));
-            if let Some(bps) = rate.per_sec() {
-                head.push_str(&format!(" · {}", green(&speed(bps))));
-            }
-        }
-        let mut lines = vec![
-            format!("{head}  {}", dim(&clock(start.elapsed().as_secs())))
-                .trim_start()
-                .to_string(),
-        ];
-        let tail: Vec<&String> = log.iter().filter(|l| !l.trim().is_empty()).collect();
-        lines.extend(
-            tail.iter()
+        let tail: Vec<String> = log
+            .iter()
+            .map(|l| strip_ansi(l).trim().to_string())
+            .filter(|l| !l.is_empty())
+            .collect();
+        let row = Row {
+            icon: "⚙".into(),
+            name: watch
+                .summary
+                .map(|f| f(&log))
+                .unwrap_or_else(|| "running".into()),
+            gauge: match watch.progress.as_ref().and_then(|f| f(&log)) {
+                Some(f) => Gauge::Part(f),
+                None => Gauge::Busy(start.elapsed()),
+            },
+            info: if watch.net {
+                net_info(&mut rate, net0, net_received(None))
+            } else {
+                String::new()
+            },
+            sub: tail
+                .iter()
                 .skip(tail.len().saturating_sub(item_lines().min(4)))
-                .map(|l| dim(l.trim())),
-        );
-        drawn = draw(title, &lines, drawn);
+                .cloned()
+                .collect(),
+            ..Row::default()
+        };
+        drawn = draw(&timed(title, start.elapsed()), &render(&[row]), drawn);
         last = Instant::now();
     }
     let status = child.wait()?;
@@ -910,14 +1037,19 @@ pub fn follow_unit(title: &str, unit: &str) -> Result<bool> {
     // the unit's own traffic when systemd counts it, else the whole machine's
     let own =
         net_received(Some(unit)).is_some_and(|n| n > 0) && unit_prop(unit, "IPAccounting") == "yes";
-    let net = |_: ()| net_received(if own { Some(unit) } else { None });
-    let net0 = if own { Some(0) } else { net(()) };
+    let net = || net_received(if own { Some(unit) } else { None });
+    let net0 = if own { Some(0) } else { net() };
     let mut rate = Rate::default();
     let mut log: Vec<String> = vec![];
+    // when each item started installing
+    let mut began: HashMap<String, Instant> = HashMap::new();
     let mut drawn = 0;
     loop {
         while let Ok(l) = rx.try_recv() {
             let l = l.trim().trim_start_matches("system: ").to_string();
+            if let Some(what) = l.strip_prefix("Installing ") {
+                began.entry(what.to_string()).or_insert_with(Instant::now);
+            }
             if !l.is_empty() {
                 log.push(l);
             }
@@ -926,44 +1058,59 @@ pub fn follow_unit(title: &str, unit: &str) -> Result<bool> {
             break;
         }
         if tty {
-            let installed: Vec<&String> =
-                log.iter().filter(|l| l.starts_with("Installed ")).collect();
+            let installed: Vec<String> = log
+                .iter()
+                .filter_map(|l| l.strip_prefix("Installed "))
+                .map(|l| l.trim_end_matches(" from flathub").to_string())
+                .collect();
             let now = log
                 .iter()
                 .rev()
-                .find(|l| l.starts_with("Installing "))
-                .filter(|l| {
-                    let what = l.trim_start_matches("Installing ");
+                .filter_map(|l| l.strip_prefix("Installing "))
+                .find(|what| {
                     !installed
                         .iter()
                         .any(|i| i.contains(what.split('/').nth(1).unwrap_or(what)))
                 });
-            let mut head = format!("✓ {} installed", installed.len());
-            if let (Some(a), Some(b)) = (net0, net(())) {
-                rate.push(Instant::now(), b);
-                head.push_str(&format!("   ⇣ {}", human_size(b.saturating_sub(a))));
-                if let Some(bps) = rate.per_sec() {
-                    head.push_str(&format!(" · {}", green(&speed(bps))));
-                }
-            }
+            let mut info = net_info(&mut rate, net0, net());
             if unit_prop(unit, "SubState") == "auto-restart" {
-                head.push_str(&red("  failed, retrying"));
+                info.push_str("  failed, retrying");
             }
-            head.push_str(&format!("  {}", dim(&clock(start.elapsed().as_secs()))));
-            let mut lines = vec![head];
-            lines.push(match now {
-                Some(l) => format!("⇣ {}", l.trim_start_matches("Installing ")),
-                None => dim("starting…"),
+            let mut rows = vec![Row {
+                icon: "⇣".into(),
+                name: format!("{} installed", installed.len()),
+                gauge: Gauge::Busy(start.elapsed()),
+                info,
+                ..Row::default()
+            }];
+            rows.push(match now {
+                Some(what) => Row {
+                    icon: "⇣".into(),
+                    name: what.to_string(),
+                    gauge: Gauge::Busy(began.get(what).map_or(start.elapsed(), |t| t.elapsed())),
+                    info: "installing".into(),
+                    ..Row::default()
+                },
+                None => Row {
+                    icon: "…".into(),
+                    name: "starting".into(),
+                    gauge: Gauge::Busy(start.elapsed()),
+                    faded: true,
+                    ..Row::default()
+                },
             });
-            for l in installed.iter().rev().take(item_lines().min(4)) {
-                lines.push(dim(&format!(
-                    "✓ {}",
-                    l.trim_start_matches("Installed ")
-                        .trim_end_matches(" from flathub")
-                )));
+            for i in installed.iter().rev().take(item_lines().min(4)) {
+                rows.push(Row {
+                    icon: green("✓"),
+                    name: i.clone(),
+                    gauge: Gauge::Done,
+                    faded: true,
+                    ..Row::default()
+                });
             }
+            let mut lines = render(&rows);
             lines.push(dim("keeps going in the background if you stop this"));
-            drawn = draw(title, &lines, drawn);
+            drawn = draw(&timed(title, start.elapsed()), &lines, drawn);
         }
         std::thread::sleep(Duration::from_millis(250));
     }
@@ -1034,12 +1181,12 @@ mod tests {
                 st.feed(line);
                 if rel >= next {
                     let at = base + Duration::from_secs_f64(rel);
-                    let lines = st.lines(at, Duration::from_secs_f64(rel), 12);
-                    draw(title, &lines, 0);
+                    let lines = render(&st.rows(at, Duration::from_secs_f64(rel)));
+                    draw(&timed(title, Duration::from_secs_f64(rel)), &lines, 0);
                     next += every;
                 }
             }
-            let lines = st.lines(Instant::now(), Duration::ZERO, 12);
+            let lines = render(&st.rows(Instant::now(), Duration::ZERO));
             draw(&format!("{title}: end"), &lines, 0);
             history = st.learned.into_iter().collect();
         }
@@ -1063,8 +1210,11 @@ mod pty_tests {
             Watch {
                 net: true,
                 summary: Some(|log| {
-                    format!("✗ {} deleted", log.iter().filter(|l| l.starts_with("deleting")).count())
+                    format!("{} deleted", log.iter().filter(|l| l.starts_with("deleting")).count())
                 }),
+                progress: Some(Box::new(|log: &[String]| {
+                    Some(log.iter().filter(|l| l.starts_with("deleting")).count() as f64 / 8.0)
+                })),
             },
         )
         .unwrap();

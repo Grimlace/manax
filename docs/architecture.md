@@ -98,7 +98,12 @@ custom files), which snapshots it. `finish()` then:
 
 ### Progress boxes
 
-Long steps draw a box on stderr, redrawn in place and cleared when done. On failure the
+Long steps draw a box on stderr, redrawn in place and cleared when done. Every box is
+made of rows (`progress::Row`): an icon, a name column as wide as the widest name, a
+bar that starts in the same column on every row, a percent column and details, with
+log lines under a row as `│`/`└`. A bar is a known fraction, an estimate (`~`), a
+sliding block while nothing tells how far along it is, or full and faded when done.
+Elapsed time is in the box title. On failure the
 box goes away and the full error is printed. Without a terminal, commands just run with
 their own output.
 
@@ -124,8 +129,9 @@ their own output.
   terminal allows (up to 8), then "+N more". On failure it prints nix's error
   messages, or the tail of the build log.
 - **`command_box`** runs any other command (activation, `nix-store --gc`,
-  `--optimise`, `flatpak uninstall`) and shows its last lines, an optional header
-  computed from the output (paths deleted) and, when asked, the machine's download
+  `--optimise`, `flatpak uninstall`): one row with its last lines under it. `Watch`
+  can name the row from the output (paths deleted), give it a real bar (`mx clean`
+  knows from the store graph how many paths garbage collection deletes) and, when asked, the machine's download
   speed from `/proc/net/dev`. Activation asks for sudo first (`sudo -v`), since the
   box has no terminal input.
 - **`follow_unit`** follows a unit that activation started in the background (the
