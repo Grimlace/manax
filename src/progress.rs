@@ -106,10 +106,82 @@ struct Activity {
     name: String,
     parent: u64,
     phase: Option<String>,
+    start: Instant,
+    /// builds: log lines so far, the last one, and progress the build printed itself
+    lines: u64,
+    last: Option<String>,
+    told: Option<f64>,
+}
+
+/// How a package's last build went: log lines and seconds. Next time, these turn into
+/// an estimate of how far along the build is.
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+struct Past {
+    lines: u64,
+    secs: u64,
+}
+
+fn history_path() -> std::path::PathBuf {
+    std::env::var_os("XDG_CACHE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| crate::ctx::home().join(".cache"))
+        .join("manax/builds.json")
+}
+
+fn load_history() -> HashMap<String, Past> {
+    std::fs::read(history_path())
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_history(learned: &[(String, Past)]) {
+    if learned.is_empty() {
+        return;
+    }
+    let mut h = load_history();
+    for (name, p) in learned {
+        h.insert(name.clone(), *p);
+    }
+    let path = history_path();
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(json) = serde_json::to_vec_pretty(&h) {
+        let _ = std::fs::write(path, json);
+    }
+}
+
+/// Progress a build prints itself: ninja/meson "[12/345] ...", CMake/make "[ 45%] ...".
+fn told_progress(line: &str) -> Option<f64> {
+    let inner = line
+        .trim_start()
+        .strip_prefix('[')?
+        .split_once(']')?
+        .0
+        .trim();
+    if let Some(p) = inner.strip_suffix('%') {
+        return p.trim().parse::<f64>().ok().map(|p| p / 100.0);
+    }
+    let (a, b) = inner.split_once('/')?;
+    let (a, b) = (a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?);
+    (b > 0.0).then_some(a / b)
+}
+
+/// "buildPhase" -> "build"
+fn phase_name(p: &str) -> &str {
+    p.strip_suffix("Phase").unwrap_or(p)
 }
 
 #[derive(Default)]
 struct State {
+    /// replaying a recorded log: the time the log says it is
+    clock_at: Option<Instant>,
+    /// builds that finished: name, how long
+    finished: Vec<(String, Duration)>,
+    /// what past builds took, and what this run's builds took (saved on success)
+    history: HashMap<String, Past>,
+    learned: Vec<(String, Past)>,
     active: BTreeMap<u64, Activity>,
     /// every activity seen: id -> (type, parent), kept after it stops
     seen: HashMap<u64, (u64, u64)>,
@@ -126,6 +198,10 @@ struct State {
 }
 
 impl State {
+    fn now(&self) -> Instant {
+        self.clock_at.unwrap_or_else(Instant::now)
+    }
+
     fn feed(&mut self, line: &str) {
         let Some(json) = line.strip_prefix("@nix ") else {
             self.tail(line);
@@ -156,10 +232,27 @@ impl State {
                         name,
                         parent,
                         phase: None,
+                        start: self.now(),
+                        lines: 0,
+                        last: None,
+                        told: None,
                     },
                 );
             }
             "stop" => {
+                if let Some(a) = self.active.get(&id)
+                    && a.kind == BUILD
+                {
+                    let took = self.now().duration_since(a.start);
+                    self.finished.push((a.name.clone(), took));
+                    self.learned.push((
+                        crate::sys::pname_of_store_name(&a.name),
+                        Past {
+                            lines: a.lines,
+                            secs: took.as_secs(),
+                        },
+                    ));
+                }
                 // nix throttles progress, so a finished download often never reports
                 // its last bytes
                 if self.seen.get(&id).map(|s| s.0) == Some(FILE_TRANSFER)
@@ -188,6 +281,16 @@ impl State {
                     }
                     RES_BUILD_LOG => {
                         if let Some(l) = f[0].as_str() {
+                            if let Some(a) = self.active.get_mut(&id) {
+                                a.lines += 1;
+                                if let Some(p) = told_progress(l) {
+                                    a.told = Some(p);
+                                }
+                                let plain = strip_ansi(l);
+                                if !plain.trim().is_empty() {
+                                    a.last = Some(plain.trim().to_string());
+                                }
+                            }
                             self.tail(l);
                         }
                     }
@@ -237,6 +340,69 @@ impl State {
         None
     }
 
+    /// How far along a build is: what it printed, else compared with its last build
+    /// (log lines, or time). `true` = an estimate.
+    fn build_frac(&self, a: &Activity) -> Option<(f64, bool)> {
+        if let Some(t) = a.told {
+            return Some((t.clamp(0.0, 1.0), false));
+        }
+        let past = self
+            .history
+            .get(&crate::sys::pname_of_store_name(&a.name))?;
+        // time is the better guide: builds print most lines early (cargo lists every
+        // crate, then spends minutes on the last one)
+        let f = if past.secs >= 5 {
+            self.now().duration_since(a.start).as_secs_f64() / past.secs as f64
+        } else if past.lines >= 20 {
+            a.lines as f64 / past.lines as f64
+        } else {
+            return None;
+        };
+        Some((f.min(0.99), true))
+    }
+
+    /// One build: name, bar (or a sliding block while nothing tells how far it is),
+    /// percent, phase, time; then its last log line.
+    fn build_lines(
+        &self,
+        a: &Activity,
+        name_w: usize,
+        bar_w: usize,
+        with_log: bool,
+    ) -> Vec<String> {
+        let name = cut(&a.name, name_w);
+        let pad = " ".repeat(name_w.saturating_sub(width(&name)));
+        let took = self.now().duration_since(a.start);
+        let (bar, pct) = match self.build_frac(a) {
+            Some((f, est)) => (
+                crate::disk::bar(f, bar_w, green),
+                format!(
+                    "{:>5}",
+                    format!("{}{:.0}%", if est { "~" } else { "" }, f * 100.0)
+                ),
+            ),
+            None => {
+                // a 3-cell block bouncing back and forth
+                let span = bar_w.saturating_sub(3).max(1);
+                let step = (took.as_millis() / 150) as usize % (span * 2);
+                let at = if step < span { step } else { span * 2 - step };
+                let cells: String = (0..bar_w)
+                    .map(|i| if i >= at && i < at + 3 { '█' } else { '·' })
+                    .collect();
+                (dim(&cells), "     ".into())
+            }
+        };
+        let phase = a.phase.as_deref().map(phase_name).unwrap_or("");
+        let mut out = vec![format!(
+            "⚙ {name}{pad}  {bar} {pct}  {}",
+            dim(format!("{phase} {}", clock(took.as_secs())).trim())
+        )];
+        if with_log && let Some(l) = &a.last {
+            out.push(dim(&format!("  └ {l}")));
+        }
+        out
+    }
+
     fn lines(&mut self, now: Instant, elapsed: Duration, bar_w: usize) -> Vec<String> {
         // CopyPaths / Builds report [done, expected] as counts; each download reports
         // its bytes, and Realise says how many bytes all downloads add up to.
@@ -269,7 +435,20 @@ impl State {
             head.push(s);
         }
         if builds.1 > 0 {
-            head.push(format!("⚙ {}/{} built", builds.0, builds.1));
+            // finished builds plus how far the running ones are
+            let running: f64 = self
+                .active
+                .values()
+                .filter(|a| a.kind == BUILD)
+                .filter_map(|a| self.build_frac(a).map(|f| f.0))
+                .sum();
+            let f = ((builds.0 as f64 + running) / builds.1 as f64).min(1.0);
+            head.push(format!(
+                "⚙ {}/{} built {}",
+                builds.0,
+                builds.1,
+                crate::disk::bar(f, bar_w, green)
+            ));
         }
         if head.is_empty() {
             head.push(
@@ -342,28 +521,44 @@ impl State {
                 }
             }
         }
+        // builds first (with their last log line while there's room), then the rest
+        let builds_now: Vec<&Activity> = self.active.values().filter(|a| a.kind == BUILD).collect();
+        let max = item_lines();
+        let with_log = builds_now.len() * 2 <= max.saturating_sub(lines.len()).max(2);
+        let build_w = builds_now
+            .iter()
+            .map(|a| a.name.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(28);
+        let mut items: Vec<String> = builds_now
+            .iter()
+            .flat_map(|a| self.build_lines(a, build_w, bar_w, with_log))
+            .collect();
+        items.append(&mut lines);
         for (id, a) in &self.active {
-            match a.kind {
-                BUILD => lines.push(match &a.phase {
-                    Some(p) => format!("⚙ {}  {}", a.name, dim(p)),
-                    None => format!("⚙ {}", a.name),
-                }),
-                // downloaded, now unpacking into the store (or waiting for a slot)
-                SUBSTITUTE if !downloading.contains(id) => {
-                    lines.push(dim(&format!("⇣ {}  unpacking", a.name)))
-                }
-                _ => {}
+            // downloaded, now unpacking into the store (or waiting for a slot)
+            if a.kind == SUBSTITUTE && !downloading.contains(id) {
+                items.push(dim(&format!("⇣ {}  unpacking", a.name)))
             }
         }
-        let max = item_lines();
-        let more = lines.len().saturating_sub(max);
-        lines.truncate(max);
+        let more = items.len().saturating_sub(max);
+        items.truncate(max);
         if more > 0
-            && let Some(last) = lines.last_mut()
+            && let Some(last) = items.last_mut()
         {
             last.push_str(&dim(&format!("  +{more} more")));
         }
-        out.extend(lines);
+        // what's done, newest first, in the room that's left
+        let room = max.saturating_sub(items.len());
+        for (name, took) in self.finished.iter().rev().take(room) {
+            items.push(format!(
+                "{} {}",
+                green("✓"),
+                dim(&format!("{name}  {}", clock(took.as_secs())))
+            ));
+        }
+        out.extend(items);
         out
     }
 }
@@ -517,7 +712,10 @@ pub fn nix_build(title: &str, cmd: &mut Command) -> Result<String> {
     });
 
     let start = Instant::now();
-    let mut st = State::default();
+    let mut st = State {
+        history: load_history(),
+        ..Default::default()
+    };
     let mut drawn = 0;
     let mut last = Instant::now() - Duration::from_secs(1);
     let bar_w = (inner_width() / 5).clamp(8, 16);
@@ -553,6 +751,8 @@ pub fn nix_build(title: &str, cmd: &mut Command) -> Result<String> {
         }
         bail!("{} failed", red(title));
     }
+    // only successful builds teach how long a build takes
+    save_history(&st.learned);
     Ok(stdout)
 }
 
@@ -787,6 +987,23 @@ pub fn follow_unit(title: &str, unit: &str) -> Result<bool> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn build_progress_lines() {
+        assert_eq!(
+            told_progress("[12/48] Building CXX object foo.o"),
+            Some(0.25)
+        );
+        assert_eq!(told_progress("[ 45%] Linking C executable bar"), Some(0.45));
+        assert_eq!(told_progress("[100%] Built target x"), Some(1.0));
+        assert_eq!(told_progress("[INFO] nothing"), None);
+        assert_eq!(told_progress("Compiling serde v1"), None);
+        assert_eq!(
+            strip_ansi("\x1b[1m\x1b[32m   Compiling\x1b[0m serde v1"),
+            "   Compiling serde v1"
+        );
+        assert_eq!(phase_name("buildPhase"), "build");
+    }
+
     /// Replays a recorded `nix build --log-format internal-json` (lines prefixed with
     /// "<unix secs>\t") and prints the box every few seconds:
     /// MANAX_REPLAY=log cargo test replay -- --ignored --nocapture
@@ -795,21 +1012,36 @@ mod tests {
     fn replay() {
         let path = std::env::var("MANAX_REPLAY").expect("MANAX_REPLAY");
         let text = std::fs::read_to_string(path).unwrap();
-        let base = Instant::now();
-        let mut st = State::default();
-        let mut t0 = None;
-        let mut next = 0.0;
-        for l in text.lines() {
-            let (t, line) = l.split_once('\t').unwrap();
-            let t: f64 = t.parse().unwrap();
-            let rel = t - *t0.get_or_insert(t);
-            st.feed(line);
-            if rel >= next {
-                let at = base + Duration::from_secs_f64(rel);
-                let lines = st.lines(at, Duration::from_secs_f64(rel), 12);
-                draw("building", &lines, 0);
-                next += 2.0;
+        let every: f64 = std::env::var("MANAX_REPLAY_EVERY")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(2.0);
+        // twice: as a first build, then with what the first one taught
+        let mut history = HashMap::new();
+        for title in ["first build", "built before"] {
+            let base = Instant::now();
+            let mut st = State {
+                history: history.clone(),
+                ..Default::default()
+            };
+            let mut t0 = None;
+            let mut next = 0.0;
+            for l in text.lines() {
+                let (t, line) = l.split_once('\t').unwrap();
+                let t: f64 = t.parse().unwrap();
+                let rel = t - *t0.get_or_insert(t);
+                st.clock_at = Some(base + Duration::from_secs_f64(rel));
+                st.feed(line);
+                if rel >= next {
+                    let at = base + Duration::from_secs_f64(rel);
+                    let lines = st.lines(at, Duration::from_secs_f64(rel), 12);
+                    draw(title, &lines, 0);
+                    next += every;
+                }
             }
+            let lines = st.lines(Instant::now(), Duration::ZERO, 12);
+            draw(&format!("{title}: end"), &lines, 0);
+            history = st.learned.into_iter().collect();
         }
     }
 }
@@ -838,4 +1070,26 @@ mod pty_tests {
         .unwrap();
         println!("returned {} lines", out.lines().count());
     }
+}
+
+/// A log line without its color codes.
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            // CSI: ESC [ ... final byte in @..~
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }

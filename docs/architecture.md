@@ -112,8 +112,15 @@ their own output.
   The header has paths done, bytes downloaded of the expected total (Realise's
   SetExpected for FileTransfer), speed over the last 4 s and time left. Below it, one
   line per download with its own bar, named after the store path it belongs to
-  (following `parent` from FileTransfer up to its Substitute/CopyPath), then builds
-  with their phase, then substitutions that are unpacking. As many lines as the
+  (following `parent` from FileTransfer up to its Substitute/CopyPath), then
+  substitutions that are unpacking. Builds come first, each with a bar, its phase,
+  its time and the last line of its log. The bar shows what the build prints itself
+  (ninja/meson `[12/345]`, CMake `[ 45%]`), else an estimate (`~`) from that
+  package's last successful build: elapsed time against its time then (log lines
+  when it was quick). Those are kept in `~/.cache/manax/builds.json`. With no history
+  a block slides along the bar. Finished builds stay listed with ✓ and their time while
+  there is room, and the header bar counts finished builds plus the running ones'
+  progress. As many lines as the
   terminal allows (up to 8), then "+N more". On failure it prints nix's error
   messages, or the tail of the build log.
 - **`command_box`** runs any other command (activation, `nix-store --gc`,
